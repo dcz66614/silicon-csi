@@ -1,6 +1,6 @@
 """Shared configuration objects and strict model defaults."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any, Self
 
 from pydantic import (
@@ -170,6 +170,19 @@ class PublicModel(StrictModel):
             by_alias=by_alias,
             by_name=by_name,
         )
+
+    def __iter__(self) -> Iterator[tuple[str, Any]]:
+        """Iterate over re-validated declared fields only.
+
+        Pydantic's default iterator yields raw ``__dict__`` values, so
+        ``dict(public_case)`` followed by generic serialization could carry a
+        tampered nested simulation (for example one with a seed). Iterating the
+        sealed copy applies the same re-validation as ``model_dump`` before any
+        value is exposed.
+        """
+
+        sealed = self._sealed_copy()
+        yield from BaseModel.__iter__(sealed)
 
     def model_dump(self, *args: Any, **kwargs: Any) -> Any:
         """Validate current state and export only the declared public fields."""

@@ -1040,3 +1040,115 @@ closed by the pre-write path check; no case writer currently calls it.
 
 P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
 schemas, without mutating the source recipe.
+
+## P0 fix7 / REVIEW_P0fix6 mapping conversion and junction redirect / 2026-10-24
+
+### Scope
+
+This pass responds only to the two HIGH findings in `REVIEW_P0fix6`:
+`dict(bundle)` or `dict(public_case)` followed by generic serialization leaked
+private truth, and a `data/private` junction redirected `write_private()`
+outside the repository. The public field sets, the public/private split, and P1
+code are unchanged.
+
+### Five pieces of evidence
+
+1. **Changed files and module rationale**
+
+   - `src/silicon_csi/config.py`: `PublicModel.__iter__` now iterates a
+     re-validated sealed copy, so `dict(public_case)` yields only the declared
+     public fields. A tampered nested simulation or injected private field makes
+     the re-validation raise `ValidationError` before any value is exposed.
+   - `src/silicon_csi/cases/schema.py`: `CaseBundle.__iter__`, `keys`, `items`,
+     and `values` raise the existing whole-bundle export error, so `dict(bundle)`
+     and generic mapping serialization cannot run. `_validate_private_write_path`
+     resolves the repository root and requires the resolved target to stay under
+     the real root's `data/private`; `_reject_reparse_point` checks `data`,
+     `data/private`, and nested directories with `os.lstat` plus
+     `st_file_attributes`/`S_ISLNK`.
+   - `tests/unit/test_schema.py`: real regressions for mapping conversion
+     (public and private models) and for `data`/`data/private` junctions created
+     with `_winapi.CreateJunction` under `.orchestra/tmp`; skips carry an explicit
+     reason when Windows or junction creation is unavailable.
+   - `docs/IMPLEMENTATION_LOG.md`: this entry.
+
+2. **Minimal runnable commands**
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m pytest -q
+   .\.venv\Scripts\ruff.exe check .
+   .\.venv\Scripts\ruff.exe format --check .
+   ```
+
+3. **Real tests and new coverage**
+
+   ```text
+   .\.venv\Scripts\python.exe -m pytest -q
+   524 passed in 1.39s
+
+   .\.venv\Scripts\ruff.exe check .
+   All checks passed!
+
+   .\.venv\Scripts\ruff.exe format --check .
+   58 files already formatted
+   ```
+
+   Targeted run: `tests/unit/test_schema.py` — 262 passed in 0.47s. The two
+   junction cases ran on Windows; neither was skipped.
+
+   New tests in `tests/unit/test_schema.py`:
+
+   - `test_mapping_iteration_exports_revalidated_public_fields`
+   - `test_mapping_iteration_drops_a_leaky_subclass_field`
+   - `test_mapping_iteration_refuses_a_tampered_private_simulation`
+   - `test_mapping_iteration_refuses_an_injected_private_field`
+   - `test_bundle_cannot_be_converted_to_a_mapping`
+   - `test_write_private_rejects_a_junction_redirect` (`data` and `data/private`
+     variants)
+
+4. **One positive and one negative concrete result**
+
+   Positive: `dict(case)` followed by
+   `TypeAdapter(dict[str, Any]).dump_json(...)` produced `CASE-001` with
+   `leaked_seed=False` and `leaked_truth=False`; a valid
+   `write_private("data/private/CASE-001.json")` regression still round-trips.
+
+   Negative: `dict(bundle)` raised
+   `TypeError: CaseBundle.mapping conversion is blocked: a bundle carries
+   private truth ...`; a case whose simulation was replaced with
+   `SimulationConfig(seed=777)` raised `ValidationError` on `dict(case)`; with
+   `data/private` junctioned outside, `write_private` raised
+   `ValueError: private writes must not pass through a symbolic link or reparse
+   point` and the outside `leaked.json` did not exist.
+
+5. **Deviations from the blueprint**
+
+   NONE. Only mapping/iteration behavior and the private-write path guard
+   changed; the public model, `PublicCase`/`PrivateTruth` split, and P1 code are
+   untouched.
+
+### Finding: mapping conversion and private-root junction bypasses
+
+Pydantic's default `__iter__` yielded raw `__dict__` values, so converting a
+model to a plain mapping skipped the model serializers and could carry a seeded
+simulation or a subclass field. `PublicModel` now iterates the sealed copy, and
+`CaseBundle` refuses all mapping-style access. Given `dict(bundle)` can no
+longer be built, `TypeAdapter(dict[str, Any]).dump_json(...)` has no private
+mapping to serialize. The private-write guard now compares the resolved target
+against the repository root's real `data/private` instead of the resolved
+junction target, and rejects symlink/reparse-point directories on the way.
+
+### Known limitations
+
+`CaseBundle` still exposes fields through direct attribute access, `repr()`,
+`vars()`, and `__dict__` in memory; the evaluator needs the truth, so only
+whole-object export, mapping conversion, and persistence are blocked.
+Private-side objects must not be logged or handed to diagnostics code. The
+pre-write reparse check is not atomic: a link created between validation and
+`write_text` could still redirect the write, and hardlinks are not detected.
+No case writer currently calls `write_private()` outside tests.
+
+### Next task
+
+P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
+schemas, without mutating the source recipe.

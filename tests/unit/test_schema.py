@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import pickle
-from collections.abc import Mapping
+import shutil
+import tempfile
+from collections.abc import Iterator, Mapping
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -33,6 +36,7 @@ from silicon_csi.config import (
 
 STEP_ADAPTER = TypeAdapter(Step)
 VALID_HASH = "sha256:" + "a" * 64
+ORCHESTRA_TMP = Path(__file__).resolve().parents[2] / ".orchestra" / "tmp"
 
 
 def valid_recipe_payload() -> dict[str, Any]:
@@ -344,6 +348,45 @@ class TestPublicModelBypasses:
             case.model_dump()
         with pytest.raises(ValidationError):
             case.model_dump_json()
+
+    def test_mapping_iteration_exports_revalidated_public_fields(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+
+        mapping = dict(case)
+        dumped = json.loads(TypeAdapter(dict[str, Any]).dump_json(mapping))
+
+        assert dumped["case_id"] == "CASE-001"
+        assert "master_seed" not in dumped
+        assert "seed" not in dumped["simulation"]
+
+    def test_mapping_iteration_drops_a_leaky_subclass_field(self) -> None:
+        class Leaky(PublicCase, PublicModel):
+            master_seed: int = 20001
+
+        leaky = Leaky.model_validate(valid_public_case_payload())
+        dumped = json.loads(TypeAdapter(dict[str, Any]).dump_json(dict(leaky)))
+
+        assert dumped["case_id"] == "CASE-001"
+        assert "master_seed" not in dumped
+        assert "seed" not in dumped["simulation"]
+
+    def test_mapping_iteration_refuses_a_tampered_private_simulation(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        object.__setattr__(
+            case,
+            "simulation",
+            SimulationConfig(width=128, height=96, substrate_start_z=64, seed=777),
+        )
+
+        with pytest.raises(ValidationError):
+            dict(case)
+
+    def test_mapping_iteration_refuses_an_injected_private_field(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        object.__setattr__(case, "master_seed", 20001)
+
+        with pytest.raises(ValidationError):
+            dict(case)
 
     def test_constructing_a_public_case_from_itself_is_safe(self) -> None:
         case = PublicCase.model_validate(valid_public_case_payload())
@@ -960,6 +1003,42 @@ def valid_case_bundle() -> CaseBundle:
     )
 
 
+@pytest.fixture(params=[("data",), ("data", "private")])
+def junction_repo(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[Path, Path]]:
+    if os.name != "nt":
+        pytest.skip("junction regression requires Windows")
+
+    import _winapi
+
+    link_parts: tuple[str, ...] = request.param
+    ORCHESTRA_TMP.mkdir(parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix="p0fix7-junction-", dir=ORCHESTRA_TMP))
+    repo = base / "repo"
+    outside = base / "outside"
+    repo.mkdir()
+    outside.mkdir()
+    link = repo.joinpath(*link_parts)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _winapi.CreateJunction(str(outside), str(link))
+    except OSError as exc:
+        shutil.rmtree(base, ignore_errors=True)
+        pytest.skip(f"junction creation was not permitted: {exc}")
+
+    try:
+        monkeypatch.chdir(repo)
+        yield repo, outside
+    finally:
+        os.chdir(ORCHESTRA_TMP)
+        try:
+            os.rmdir(link)
+        except OSError:
+            pass
+        shutil.rmtree(base, ignore_errors=True)
+
+
 class TestCaseBundle:
     def test_bundle_pairs_public_case_and_private_truth(self) -> None:
         bundle = valid_case_bundle()
@@ -1072,6 +1151,20 @@ class TestCaseBundle:
         with pytest.raises(TypeError, match="model_copy"):
             bundle.model_copy()
 
+    def test_bundle_cannot_be_converted_to_a_mapping(self) -> None:
+        bundle = valid_case_bundle()
+
+        with pytest.raises(TypeError, match="mapping conversion"):
+            dict(bundle)
+        with pytest.raises(TypeError, match="mapping conversion"):
+            bundle.keys()
+        with pytest.raises(TypeError, match="mapping conversion"):
+            bundle.items()
+        with pytest.raises(TypeError, match="mapping conversion"):
+            bundle.values()
+        with pytest.raises(TypeError, match="mapping conversion"):
+            TypeAdapter(dict[str, Any]).dump_json(dict(bundle))
+
     def test_export_public_contains_only_the_public_half(self) -> None:
         bundle = valid_case_bundle()
         public_payload = bundle.export_public()
@@ -1120,6 +1213,18 @@ class TestCaseBundle:
         with pytest.raises(ValueError):
             valid_case_bundle().write_private(path)
         assert not (tmp_path / "data").exists()
+
+    def test_write_private_rejects_a_junction_redirect(
+        self, junction_repo: tuple[Path, Path]
+    ) -> None:
+        repo, outside = junction_repo
+
+        with pytest.raises(ValueError, match="reparse point|data/private"):
+            valid_case_bundle().write_private("data/private/leaked.json")
+
+        assert not (outside / "leaked.json").exists()
+        assert not (outside / "private" / "leaked.json").exists()
+        assert not repo.joinpath("data", "private", "leaked.json").exists()
 
 
 def test_all_public_models_are_frozen() -> None:

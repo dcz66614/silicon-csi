@@ -8,7 +8,9 @@ carry a ground-truth field.
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
@@ -131,6 +133,22 @@ def _validate_public_path(value: str, *, base: Path | None = None) -> str:
     return value
 
 
+def _reject_reparse_point(path: Path) -> None:
+    """Refuse a directory reached through a symlink or Windows reparse point."""
+
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ValueError(f"private write path could not be inspected: {path}") from exc
+
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    attributes = getattr(info, "st_file_attributes", 0)
+    if stat.S_ISLNK(info.st_mode) or attributes & reparse_flag:
+        raise ValueError("private writes must not pass through a symbolic link or reparse point")
+
+
 def _validate_private_write_path(value: str | Path, *, base: Path | None = None) -> Path:
     """Return a resolved path proven to name a file under ``data/private``.
 
@@ -138,6 +156,12 @@ def _validate_private_write_path(value: str | Path, *, base: Path | None = None)
     normalisation applies (separators, trailing dots/spaces, NTFS streams, and
     8.3 short names), so a private write cannot be redirected into the public
     tree by spelling the directory differently.
+
+    The repository root and the private root are resolved separately. A
+    ``data/private`` (or ``data``) junction is therefore never mistaken for the
+    real private root: the target must stay under the repository's real
+    ``data/private`` path, and every directory on the way is checked for
+    symlink/reparse-point aliases.
     """
 
     raw = str(value)
@@ -147,9 +171,23 @@ def _validate_private_write_path(value: str | Path, *, base: Path | None = None)
         raise ValueError("private writes must target a file under data/private")
 
     root = Path.cwd() if base is None else Path(base)
-    private_root = (root / "data" / "private").resolve(strict=False)
     try:
-        target = (root / raw).resolve(strict=False)
+        repo_root = root.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("private write root could not be resolved") from exc
+    private_root = repo_root / "data" / "private"
+
+    raw_parts = [part for part in re.split(r"[\\/]+", raw) if part not in {"", "."}]
+    directories = [repo_root / "data", private_root]
+    nested = private_root
+    for part in raw_parts[2:-1]:
+        nested = nested / part
+        directories.append(nested)
+    for directory in directories:
+        _reject_reparse_point(directory)
+
+    try:
+        target = (repo_root / raw).resolve(strict=False)
     except (OSError, RuntimeError, ValueError) as exc:
         raise ValueError("private write path could not be resolved") from exc
     if target == private_root or private_root not in target.parents:
@@ -524,6 +562,18 @@ class CaseBundle(StrictModel):
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> NoReturn:
         _reject_bundle_export("deepcopy")
+
+    def __iter__(self) -> NoReturn:
+        _reject_bundle_export("mapping conversion")
+
+    def keys(self) -> NoReturn:
+        _reject_bundle_export("mapping conversion")
+
+    def items(self) -> NoReturn:
+        _reject_bundle_export("mapping conversion")
+
+    def values(self) -> NoReturn:
+        _reject_bundle_export("mapping conversion")
 
     def __reduce__(self) -> NoReturn:
         _reject_bundle_export("pickle")
