@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field, StrictInt, field_validator, model_validator
 
-from silicon_csi.config import SimulationConfig, StrictModel
+from silicon_csi.config import PublicSimulationConfig, SimulationConfig, StrictModel
 
 SCHEMA_VERSION = "1.0"
 
@@ -284,7 +284,7 @@ class PublicCase(StrictModel):
     case_id: StepId
     recipe_id: StepId
     recipe_hash: Sha256
-    simulation: SimulationConfig
+    simulation: PublicSimulationConfig
     observation_profile: ObservationProfile
     inspection_budget: StrictInt = Field(default=8, ge=0)
     allowed_probes: tuple[ProbeType, ...] = Field(min_length=1)

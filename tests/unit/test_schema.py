@@ -18,7 +18,7 @@ from silicon_csi.cases.schema import (
     Recipe,
     Step,
 )
-from silicon_csi.config import SimulationConfig
+from silicon_csi.config import PublicSimulationConfig, SimulationConfig
 
 STEP_ADAPTER = TypeAdapter(Step)
 VALID_HASH = "sha256:" + "a" * 64
@@ -72,7 +72,6 @@ def valid_public_case_payload() -> dict[str, Any]:
             "width": 128,
             "height": 96,
             "substrate_start_z": 64,
-            "seed": 42,
         },
         "observation_profile": {
             "image_shape": [48, 64],
@@ -130,6 +129,38 @@ class TestSimulationConfig:
 
     def test_frozen(self) -> None:
         config = SimulationConfig()
+        with pytest.raises(ValidationError):
+            config.width = 64
+
+
+class TestPublicSimulationConfig:
+    def test_defaults(self) -> None:
+        config = PublicSimulationConfig()
+        assert config.width == 128
+        assert config.height == 96
+        assert config.substrate_start_z == 64
+        assert config.shape == (96, 128)
+
+    def test_seed_is_not_a_field(self) -> None:
+        with pytest.raises(ValidationError):
+            PublicSimulationConfig(seed=42)  # type: ignore[call-arg]
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"width": 0},
+            {"height": 0},
+            {"substrate_start_z": 0},
+            {"substrate_start_z": 97},
+            {"unknown": 1},
+        ],
+    )
+    def test_invalid_fields_rejected(self, kwargs: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError):
+            PublicSimulationConfig(**kwargs)
+
+    def test_frozen(self) -> None:
+        config = PublicSimulationConfig()
         with pytest.raises(ValidationError):
             config.width = 64
 
@@ -463,6 +494,18 @@ class TestPublicCase:
         case = PublicCase.model_validate(valid_public_case_payload())
         assert PublicCase.model_validate_json(case.model_dump_json()) == case
 
+    def test_public_simulation_never_serializes_seed(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        dumped = json.loads(case.model_dump_json())
+        assert set(dumped["simulation"]) == {"width", "height", "substrate_start_z"}
+        assert "seed" not in dumped["simulation"]
+
+    def test_public_simulation_rejects_seed(self) -> None:
+        payload = valid_public_case_payload()
+        payload["simulation"]["seed"] = 42
+        with pytest.raises(ValidationError):
+            PublicCase.model_validate(payload)
+
     def test_private_truth_fields_rejected(self) -> None:
         payload = valid_public_case_payload()
         payload["true_hypothesis"] = {
@@ -575,7 +618,14 @@ def test_all_public_models_are_frozen() -> None:
 
 
 def test_json_schemas_are_generated() -> None:
-    for model in (SimulationConfig, Recipe, FaultSpec, PublicCase, PrivateTruth):
+    for model in (
+        PublicSimulationConfig,
+        SimulationConfig,
+        Recipe,
+        FaultSpec,
+        PublicCase,
+        PrivateTruth,
+    ):
         json_schema = model.model_json_schema()
         assert json_schema["type"] == "object"
         assert "properties" in json_schema
