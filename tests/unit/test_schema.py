@@ -219,6 +219,47 @@ class TestPublicModelBypasses:
         assert type(copied.simulation) is PublicSimulationConfig
         assert not hasattr(copied.simulation, "seed")
 
+    def test_deprecated_copy_revalidates_private_simulation(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        private_config = SimulationConfig(width=128, height=96, substrate_start_z=64, seed=901)
+        with pytest.raises(ValidationError):
+            case.copy(update={"simulation": private_config})
+
+    def test_deprecated_copy_cannot_add_seed_to_public_simulation(self) -> None:
+        config = PublicSimulationConfig()
+        with pytest.raises(ValidationError):
+            config.copy(update={"seed": 901})
+
+    def test_deprecated_copy_keeps_public_simulation_seed_free(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        copied = case.copy(update={"inspection_budget": 4})
+        assert copied.inspection_budget == 4
+        assert type(copied.simulation) is PublicSimulationConfig
+        assert not hasattr(copied.simulation, "seed")
+
+    def test_tampered_case_cannot_be_dumped_with_a_seed(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        seeded = SimulationConfig(width=128, height=96, substrate_start_z=64, seed=901)
+        object.__setattr__(case, "simulation", seeded)
+        assert case.simulation.seed == 901
+        with pytest.raises(ValidationError):
+            case.model_dump()
+        with pytest.raises(ValidationError):
+            case.model_dump_json()
+        with pytest.raises(ValidationError):
+            case.copy()
+
+    def test_tampered_case_dict_cannot_be_dumped_with_a_seed(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        case.__dict__["simulation"] = SimulationConfig(
+            width=128, height=96, substrate_start_z=64, seed=901
+        )
+        assert case.simulation.seed == 901
+        with pytest.raises(ValidationError):
+            case.model_dump()
+        with pytest.raises(ValidationError):
+            case.model_dump_json()
+
     def test_constructing_a_public_case_from_itself_is_safe(self) -> None:
         case = PublicCase.model_validate(valid_public_case_payload())
         copied = PublicCase.model_construct(**case.model_dump())
@@ -515,6 +556,21 @@ class TestFaultSpec:
         with pytest.raises(AttributeError):
             fault.parameters.clear()  # type: ignore[attr-defined]
 
+    def test_parameters_stay_immutable_after_deprecated_copy(self) -> None:
+        fault = FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={"mask_shift": 4})
+        copied = fault.copy(update={"parameters": {"mask_shift": 3}})
+        assert isinstance(copied.parameters, Mapping)
+        assert dict(copied.parameters) == {"mask_shift": 3}
+        with pytest.raises(TypeError):
+            copied.parameters["mask_shift"] = 999  # type: ignore[index]
+        with pytest.raises(AttributeError):
+            copied.parameters.update({"mask_shift": 999})  # type: ignore[attr-defined]
+
+    def test_deprecated_copy_rejects_invalid_parameters(self) -> None:
+        fault = FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={"mask_shift": 4})
+        with pytest.raises(ValidationError):
+            fault.copy(update={"parameters": {"mask_shift": 999}})
+
     def test_parameters_serialize_as_a_plain_json_object(self) -> None:
         fault = FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={"mask_shift": 4})
         dumped = fault.model_dump()
@@ -691,6 +747,12 @@ class TestPublicCase:
             "data/private /truth.json",
             "DATA./Private./truth.json",
             "data.../private.../truth.json",
+            "data/private::$INDEX_ALLOCATION/truth.json",
+            "data/private::$DATA",
+            "data/private:stream",
+            "data/PRIVAT~1/truth.json",
+            "data/private~1/truth.json",
+            "DATA/PRIVAT~1/TRUTH.JSON",
         ],
     )
     def test_paths_into_private_data_rejected(self, file_field: str, bad_path: str) -> None:
@@ -707,6 +769,7 @@ class TestPublicCase:
             "data/cases/private_looking_name.png",
             "data/private_notes/public.md",
             "data/cases./observed_lowres.png",
+            "data/cases/observed_lowres.png",
         ],
     )
     def test_paths_outside_private_data_accepted(self, good_path: str) -> None:

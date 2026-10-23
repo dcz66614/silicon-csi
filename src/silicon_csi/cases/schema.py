@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Annotated, Literal
 
@@ -77,6 +77,11 @@ def _normalise_public_parts(value: str) -> tuple[str, ...]:
     ``data./private./truth.json`` names the same location as
     ``data/private/truth.json``. Normalising before the private-directory check
     is what stops those aliases from slipping through.
+
+    NTFS alternate data streams (``data/private::$DATA``) and 8.3 short names
+    (``data/PRIVAT~1/truth.json``) also alias ordinary directories. Neither
+    spelling is ever needed by a public asset path, so both are rejected before
+    the private-directory check can be bypassed.
     """
 
     normalised: list[str] = []
@@ -86,15 +91,33 @@ def _normalise_public_parts(value: str) -> tuple[str, ...]:
             continue
         if part == "..":
             raise ValueError("path must not contain '..'")
+        if ":" in part:
+            raise ValueError(
+                "public paths must not contain ':' (NTFS streams), or point into data/private"
+            )
+        if "~" in part:
+            raise ValueError(
+                "public paths must not contain 8.3 short-name segments "
+                "('~'), or point into data/private"
+            )
         normalised.append(part.casefold())
     return tuple(normalised)
 
 
-def _validate_public_path(value: str) -> str:
+def _validate_public_path(value: str, *, base: Path | None = None) -> str:
     """Reject any public path that resolves into the private data directory."""
 
     _validate_relative_path(value)
     if _normalise_public_parts(value)[:2] == PRIVATE_DATA_PARTS:
+        raise ValueError("public paths must not point into data/private")
+
+    root = Path.cwd() if base is None else Path(base)
+    private_root = (root / "data" / "private").resolve(strict=False)
+    try:
+        resolved = (root / value).resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return value
+    if resolved == private_root or private_root in resolved.parents:
         raise ValueError("public paths must not point into data/private")
     return value
 

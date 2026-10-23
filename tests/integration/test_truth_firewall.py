@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from silicon_csi.cases.schema import ObservationProfile, PrivateTruth, PublicCase
+from silicon_csi.cases.schema import FaultSpec, ObservationProfile, PrivateTruth, PublicCase
 from silicon_csi.config import PublicSimulationConfig, SimulationConfig
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -234,6 +234,46 @@ class TestPublicCaseDataFirewall:
         assert type(copied.simulation) is PublicSimulationConfig
         assert not hasattr(copied.simulation, "seed")
 
+    def test_deprecated_copy_cannot_smuggle_a_seeded_simulation(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        private_config = SimulationConfig(width=128, height=96, substrate_start_z=64, seed=901)
+        with pytest.raises(ValidationError):
+            case.copy(update={"simulation": private_config})
+
+    def test_deprecated_copy_keeps_the_public_simulation_seed_free(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        copied = case.copy(update={"inspection_budget": 4})
+        assert copied.inspection_budget == 4
+        assert type(copied.simulation) is PublicSimulationConfig
+        assert not hasattr(copied.simulation, "seed")
+
+    def test_deprecated_copy_keeps_fault_parameters_immutable(self) -> None:
+        fault = FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={"mask_shift": 4})
+        copied = fault.copy(update={"parameters": {"mask_shift": 3}})
+        assert dict(copied.parameters) == {"mask_shift": 3}
+        with pytest.raises(TypeError):
+            copied.parameters["mask_shift"] = 999  # type: ignore[index]
+        with pytest.raises(ValidationError):
+            fault.copy(update={"parameters": {"mask_shift": 999}})
+
+    def test_tampered_instance_cannot_be_exported_with_a_seed(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        seeded = SimulationConfig(width=128, height=96, substrate_start_z=64, seed=901)
+        object.__setattr__(case, "simulation", seeded)
+        assert case.simulation.seed == 901
+        with pytest.raises(ValidationError):
+            case.model_dump()
+        with pytest.raises(ValidationError):
+            case.model_dump_json()
+
+    def test_tampered_private_truth_is_not_reachable_from_public_dump(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        case.__dict__["simulation"] = SimulationConfig(
+            width=128, height=96, substrate_start_z=64, seed=901
+        )
+        with pytest.raises(ValidationError):
+            case.model_dump()
+
     @pytest.mark.parametrize("private_field", sorted(PRIVATE_FIELDS))
     def test_private_fields_cannot_enter_a_public_case(self, private_field: str) -> None:
         payload = valid_public_case_payload()
@@ -255,6 +295,12 @@ class TestPublicCaseDataFirewall:
             "data./private./truth.json",
             "data /private/x",
             "data\\private.\\x",
+            "data/private::$INDEX_ALLOCATION/truth.json",
+            "data/private::$DATA",
+            "data/private:stream",
+            "data/PRIVAT~1/truth.json",
+            "data/private~1/truth.json",
+            "DATA/PRIVAT~1/TRUTH.JSON",
         ],
     )
     def test_public_paths_cannot_reach_private_data(
@@ -264,6 +310,36 @@ class TestPublicCaseDataFirewall:
         payload[file_field] = private_path
         with pytest.raises(ValidationError, match="data/private"):
             PublicCase.model_validate(payload)
+
+    def test_temp_private_truth_is_unreachable_through_accepted_paths(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        private_truth = tmp_path / "data" / "private" / "truth.json"
+        private_truth.parent.mkdir(parents=True)
+        private_truth.write_text("SECRET", encoding="utf-8")
+        public_image = tmp_path / "data" / "cases" / "observed_lowres.png"
+        public_image.parent.mkdir(parents=True)
+        public_image.write_text("PUBLIC", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+
+        payload = valid_public_case_payload()
+        for bypass in (
+            "data/private/truth.json",
+            "data/private::$INDEX_ALLOCATION/truth.json",
+            "data/private::$DATA",
+            "data/private:stream",
+            "data/PRIVAT~1/truth.json",
+            "data/private~1/truth.json",
+        ):
+            payload["public_image_file"] = bypass
+            with pytest.raises(ValidationError):
+                PublicCase.model_validate(payload)
+
+        payload["public_image_file"] = "data/cases/observed_lowres.png"
+        case = PublicCase.model_validate(payload)
+        opened = Path(case.public_image_file).resolve()
+        assert private_truth.resolve() not in opened.parents
+        assert opened.read_text(encoding="utf-8") == "PUBLIC"
 
     def test_private_truth_stays_in_a_separate_object(self) -> None:
         truth = PrivateTruth.model_validate(

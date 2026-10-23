@@ -3,7 +3,15 @@
 from collections.abc import Mapping
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StrictInt,
+    model_serializer,
+    model_validator,
+)
 
 
 class StrictModel(BaseModel):
@@ -34,6 +42,32 @@ class StrictModel(BaseModel):
         data.update(update)
         return type(self).model_validate(data)
 
+    def copy(
+        self,
+        *,
+        include: Any = None,
+        exclude: Any = None,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        """Deprecated Pydantic v1 copy, routed through full validation.
+
+        ``BaseModel.copy(update=...)`` bypasses field and model validators, which
+        would let a seeded ``SimulationConfig`` enter a public case or replace an
+        immutable parameter mapping with a plain ``dict``. Rebuilding through
+        ``model_validate`` closes that path while keeping normal copies working.
+        """
+
+        dump_kwargs: dict[str, Any] = {"mode": "python", "round_trip": True}
+        if include is not None:
+            dump_kwargs["include"] = include
+        if exclude is not None:
+            dump_kwargs["exclude"] = exclude
+        data = self.model_dump(**dump_kwargs)
+        if update is not None:
+            data.update(update)
+        return type(self).model_validate(data)
+
 
 class PublicModel(StrictModel):
     """Base class for models that may leave the private layer.
@@ -52,6 +86,33 @@ class PublicModel(StrictModel):
                 "public models are sealed: subclassing would let private fields "
                 "travel inside a public type"
             )
+
+    def model_dump(self, *args: Any, **kwargs: Any) -> Any:
+        """Validate current state before exporting it as a dictionary."""
+
+        type(self).model_validate(dict(self.__dict__))
+        return super().model_dump(*args, **kwargs)
+
+    def model_dump_json(self, *args: Any, **kwargs: Any) -> str:
+        """Validate current state before exporting it as JSON."""
+
+        type(self).model_validate(dict(self.__dict__))
+        return super().model_dump_json(*args, **kwargs)
+
+    @model_serializer(mode="wrap")
+    def _revalidate_before_serialization(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """Refuse to serialize a public model whose state was tampered with.
+
+        ``object.__setattr__`` and direct ``__dict__`` writes can still bypass
+        Pydantic's frozen guard at the Python level. Re-validating the current
+        field values before every dump ensures a tampered public case (for
+        example one carrying a seeded ``SimulationConfig``) can never be
+        exported, whether through ``model_dump``, ``model_dump_json``, or a
+        nested serializer.
+        """
+
+        type(self).model_validate(dict(self.__dict__))
+        return handler(self)
 
 
 def _validate_substrate_start(height: int, substrate_start_z: int) -> None:

@@ -692,3 +692,125 @@ unchanged; only bypass paths now re-enter the existing validators.
 
 P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
 schemas, without mutating the source recipe.
+
+## P0 fix / REVIEW_P0fix3 findings 1-3 / 2026-10-23
+
+### Scope
+
+This pass responds only to the P0fix3 review: the NTFS stream / 8.3 short-name
+public-path bypass, the deprecated Pydantic v1 `.copy(update=...)` bypass, and
+the serialization gap for Python-level tampering. The public/private contract in
+blueprint sections 9.1, 9.2, 11.2, 12.3, and 13.4 is unchanged.
+
+### Changed files
+
+- `src/silicon_csi/cases/schema.py`: `PublicRelativePath` now rejects every
+  colon and every `~` segment, and also resolves the candidate against the
+  current base directory to refuse anything under `data/private`.
+- `src/silicon_csi/config.py`: `StrictModel.copy` routes through
+  `model_validate`; `PublicModel.model_dump` / `model_dump_json` revalidate the
+  live instance state, backed by a model serializer for nested exports.
+- `tests/unit/test_schema.py`: copy and tamper regression coverage plus the new
+  bypass spellings for both public path fields.
+- `tests/integration/test_truth_firewall.py`: the same bypass spellings, copy
+  and tamper coverage, and a temp-directory truth-firewall test.
+- `docs/IMPLEMENTATION_LOG.md`: this entry.
+
+### Finding 1: NTFS streams and 8.3 short names reached private truth
+
+`_normalise_public_parts` now rejects any segment containing `:` (NTFS
+alternate data streams such as `data/private::$DATA`,
+`data/private:stream`, and `data/private::$INDEX_ALLOCATION/truth.json`) and any
+segment containing `~` (`data/PRIVAT~1/truth.json`). `_validate_public_path`
+also resolves the candidate path against its base directory and rejects a
+result equal to or below `data/private`. Normal paths such as
+`data/cases/observed_lowres.png` still validate.
+
+### Finding 2: deprecated `.copy(update=...)` bypassed validation
+
+`StrictModel.copy` now dumps the model, applies the requested update, and
+rebuilds it with `model_validate`. A seeded `SimulationConfig` cannot enter a
+`PublicCase` through `copy`, and `FaultSpec.copy(update={"parameters": ...})`
+runs the `_freeze_parameters` and `_validate_parameters` validators, so the
+result stays a `MappingProxyType` and invalid values raise `ValidationError`.
+
+### Finding 3: tampered instances could be exported
+
+`PublicModel.model_dump` and `PublicModel.model_dump_json` revalidate the
+current field values before serializing. The same validation is installed as a
+wrap model serializer so nested exports also refuse tampered state. A test uses
+both `object.__setattr__` and direct `case.__dict__` assignment with a seeded
+`SimulationConfig` and proves `model_dump`, `model_dump_json`, and `copy` all
+raise `ValidationError`.
+
+Residual limitation: Python-level memory tampering (direct `__dict__` writes or
+`object.__setattr__`) is still possible in-process; the fix guarantees such a
+tampered public model cannot be validated, copied, or serialized with a seed,
+rather than pretending the interpreter can be sandboxed from itself.
+
+### Tests added
+
+- `tests/unit/test_schema.py`
+  - `TestPublicModelBypasses::test_deprecated_copy_revalidates_private_simulation`
+  - `TestPublicModelBypasses::test_deprecated_copy_cannot_add_seed_to_public_simulation`
+  - `TestPublicModelBypasses::test_deprecated_copy_keeps_public_simulation_seed_free`
+  - `TestPublicModelBypasses::test_tampered_case_cannot_be_dumped_with_a_seed`
+  - `TestPublicModelBypasses::test_tampered_case_dict_cannot_be_dumped_with_a_seed`
+  - `TestFaultSpec::test_parameters_stay_immutable_after_deprecated_copy`
+  - `TestFaultSpec::test_deprecated_copy_rejects_invalid_parameters`
+  - NTFS stream and 8.3 cases added to
+    `TestPublicCase::test_paths_into_private_data_rejected`
+- `tests/integration/test_truth_firewall.py`
+  - `TestPublicCaseDataFirewall::test_deprecated_copy_cannot_smuggle_a_seeded_simulation`
+  - `TestPublicCaseDataFirewall::test_deprecated_copy_keeps_the_public_simulation_seed_free`
+  - `TestPublicCaseDataFirewall::test_deprecated_copy_keeps_fault_parameters_immutable`
+  - `TestPublicCaseDataFirewall::test_tampered_instance_cannot_be_exported_with_a_seed`
+  - `TestPublicCaseDataFirewall::test_tampered_private_truth_is_not_reachable_from_public_dump`
+  - `TestPublicCaseDataFirewall::test_temp_private_truth_is_unreachable_through_accepted_paths`
+  - NTFS stream and 8.3 cases added to
+    `TestPublicCaseDataFirewall::test_public_paths_cannot_reach_private_data`
+
+### Evidence
+
+- Negative: all three stream spellings and `PRIVAT~1` / `private~1` spellings
+  raise `ValidationError` on both public path fields.
+- Negative: `PublicCase.copy(update={"simulation": seeded})` and
+  `PublicSimulationConfig.copy(update={"seed": 901})` raise `ValidationError`.
+- Positive: `FaultSpec.copy(update={"parameters": {"mask_shift": 3}})` returns a
+  `MappingProxyType`; item assignment raises `TypeError`.
+- Negative: a tampered `PublicCase` exposes `simulation.seed == 901` through
+  attribute access but every dump/copy path rejects it.
+- Positive: a temp workspace with real `data/private/truth.json` rejects every
+  bypass spelling while an accepted `data/cases/observed_lowres.png` opens only
+  the public file.
+
+### Final verification
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 471 passed in 1.08s
+
+.\.venv\Scripts\ruff.exe check .
+# All checks passed!
+
+.\.venv\Scripts\ruff.exe format --check .
+# 58 files already formatted
+```
+
+Targeted run:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/unit/test_schema.py tests/integration/test_truth_firewall.py -q
+# 270 passed in 0.40s
+```
+
+### Deviations from the blueprint
+
+NONE. Blueprint 9.2 public fields and 9.1 public/private separation are
+unchanged; only bypass spellings and bypass APIs now re-enter the existing
+validators.
+
+### Next task
+
+P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
+schemas, without mutating the source recipe.
