@@ -11,7 +11,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from silicon_csi.cases.schema import PrivateTruth, PublicCase
+from silicon_csi.cases.schema import ObservationProfile, PrivateTruth, PublicCase
+from silicon_csi.config import PublicSimulationConfig, SimulationConfig
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_ROOT = PROJECT_ROOT / "src"
@@ -198,6 +199,19 @@ class TestPublicCaseDataFirewall:
         payload = json.loads(case.model_dump_json())
         assert set(payload).isdisjoint(PRIVATE_FIELDS)
         assert set(payload["simulation"]) == {"width", "height", "substrate_start_z"}
+
+    def test_private_simulation_config_cannot_be_passed_as_public(self) -> None:
+        payload = valid_public_case_payload()
+        payload["simulation"] = SimulationConfig(
+            width=128, height=96, substrate_start_z=64, seed=777
+        )
+        with pytest.raises(ValidationError):
+            PublicCase.model_validate(payload)
+
+    def test_public_models_are_sealed_against_private_subclasses(self) -> None:
+        for model in (PublicSimulationConfig, ObservationProfile, PublicCase):
+            with pytest.raises(TypeError, match="sealed"):
+                type(f"Leaky{model.__name__}", (model,), {})
 
     @pytest.mark.parametrize("private_field", sorted(PRIVATE_FIELDS))
     def test_private_fields_cannot_enter_a_public_case(self, private_field: str) -> None:

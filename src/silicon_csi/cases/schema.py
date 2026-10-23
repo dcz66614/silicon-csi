@@ -22,7 +22,12 @@ from pydantic import (
     model_validator,
 )
 
-from silicon_csi.config import PublicSimulationConfig, SimulationConfig, StrictModel
+from silicon_csi.config import (
+    PublicModel,
+    PublicSimulationConfig,
+    SimulationConfig,
+    StrictModel,
+)
 
 SCHEMA_VERSION = "1.0"
 
@@ -285,7 +290,7 @@ class FaultSpec(StrictModel):
             )
 
 
-class ObservationProfile(StrictModel):
+class ObservationProfile(PublicModel):
     """Public observation scale and noise description."""
 
     image_shape: tuple[StrictInt, StrictInt] = (48, 64)
@@ -310,7 +315,7 @@ class ObservationProfile(StrictModel):
         return value
 
 
-class PublicCase(StrictModel):
+class PublicCase(PublicModel):
     """The only case object exposed to the diagnostics layer."""
 
     schema_version: SchemaVersion = SCHEMA_VERSION

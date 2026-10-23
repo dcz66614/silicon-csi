@@ -166,6 +166,18 @@ class TestPublicSimulationConfig:
         with pytest.raises(ValidationError):
             config.width = 64
 
+    def test_private_config_is_not_a_public_subclass(self) -> None:
+        assert not issubclass(SimulationConfig, PublicSimulationConfig)
+
+
+class TestPublicModelSealing:
+    @pytest.mark.parametrize(
+        "public_model", [PublicSimulationConfig, ObservationProfile, PublicCase]
+    )
+    def test_public_models_reject_private_subclasses(self, public_model: type) -> None:
+        with pytest.raises(TypeError, match="sealed"):
+            type(f"Leaky{public_model.__name__}", (public_model,), {})
+
 
 class TestSteps:
     @pytest.mark.parametrize(
@@ -536,6 +548,21 @@ class TestPublicCase:
         payload["simulation"]["seed"] = 42
         with pytest.raises(ValidationError):
             PublicCase.model_validate(payload)
+
+    def test_simulation_config_instance_with_seed_rejected(self) -> None:
+        payload = valid_public_case_payload()
+        payload["simulation"] = SimulationConfig(
+            width=128, height=96, substrate_start_z=64, seed=777
+        )
+        with pytest.raises(ValidationError):
+            PublicCase.model_validate(payload)
+
+    def test_plain_public_simulation_instance_has_no_seed(self) -> None:
+        payload = valid_public_case_payload()
+        payload["simulation"] = PublicSimulationConfig()
+        case = PublicCase.model_validate(payload)
+        assert type(case.simulation) is PublicSimulationConfig
+        assert not hasattr(case.simulation, "seed")
 
     def test_private_truth_fields_rejected(self) -> None:
         payload = valid_public_case_payload()
