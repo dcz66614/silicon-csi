@@ -1,0 +1,594 @@
+"""T02: strict schema tests and illegal-input coverage."""
+
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from typing import Any
+
+import pytest
+from pydantic import TypeAdapter, ValidationError
+
+from silicon_csi.cases import schema
+from silicon_csi.cases.schema import (
+    FaultSpec,
+    ObservationProfile,
+    PrivateTruth,
+    PublicCase,
+    Recipe,
+    Step,
+)
+from silicon_csi.config import SimulationConfig
+
+STEP_ADAPTER = TypeAdapter(Step)
+VALID_HASH = "sha256:" + "a" * 64
+
+
+def valid_recipe_payload() -> dict[str, Any]:
+    return {
+        "schema_version": "1.0",
+        "recipe_id": "via_basic_v1",
+        "simulation": {
+            "width": 128,
+            "height": 96,
+            "substrate_start_z": 64,
+            "seed": 42,
+        },
+        "steps": [
+            {"id": "S00", "type": "INIT", "substrate_z": 64},
+            {"id": "S01", "type": "DEPOSIT", "material": "OXIDE", "thickness": 12},
+            {"id": "S02", "type": "COAT", "thickness": 3},
+            {
+                "id": "S03",
+                "type": "PATTERN",
+                "open_intervals": [[48, 80]],
+                "mask_shift": 0,
+            },
+            {
+                "id": "S04",
+                "type": "ETCH",
+                "etchable_materials": ["OXIDE", "SI"],
+                "depth": 12,
+            },
+            {"id": "S05", "type": "STRIP"},
+            {"id": "S06", "type": "DEPOSIT", "material": "METAL", "thickness": 14},
+            {
+                "id": "S07",
+                "type": "CMP",
+                "stop_z": 52,
+                "target_materials": ["METAL"],
+            },
+        ],
+    }
+
+
+def valid_public_case_payload() -> dict[str, Any]:
+    return {
+        "schema_version": "1.0",
+        "case_id": "CASE-001",
+        "recipe_id": "via_basic_v1",
+        "recipe_hash": VALID_HASH,
+        "simulation": {
+            "width": 128,
+            "height": 96,
+            "substrate_start_z": 64,
+            "seed": 42,
+        },
+        "observation_profile": {
+            "image_shape": [48, 64],
+            "label_flip_probability": 0.02,
+            "height_sigma": 1.0,
+            "public_height_probe_x": [16, 32, 48, 64, 80, 96],
+        },
+        "inspection_budget": 8,
+        "allowed_probes": ["WINDOW_SCAN", "HEIGHT_PROBE", "MATERIAL_PROBE"],
+        "public_image_file": "observed_lowres.png",
+        "published_observations_file": "observations.jsonl",
+    }
+
+
+def valid_private_truth_payload() -> dict[str, Any]:
+    return {
+        "schema_version": "1.0",
+        "case_id": "CASE-001",
+        "true_hypothesis": {
+            "step_id": "S03",
+            "fault_type": "MASK_SHIFT",
+            "parameters": {"mask_shift": 4},
+        },
+        "master_seed": 20001,
+        "identifiability_tag": "requires_validation",
+        "golden_final_grid_sha256": VALID_HASH,
+        "faulty_final_grid_sha256": VALID_HASH,
+    }
+
+
+class TestSimulationConfig:
+    def test_defaults(self) -> None:
+        config = SimulationConfig()
+        assert config.width == 128
+        assert config.height == 96
+        assert config.substrate_start_z == 64
+        assert config.seed == 42
+        assert config.shape == (96, 128)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"width": 0},
+            {"width": -1},
+            {"height": 0},
+            {"substrate_start_z": 0},
+            {"substrate_start_z": 97},
+            {"seed": -1},
+            {"unknown": 1},
+        ],
+    )
+    def test_invalid_fields_rejected(self, kwargs: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError):
+            SimulationConfig(**kwargs)
+
+    def test_frozen(self) -> None:
+        config = SimulationConfig()
+        with pytest.raises(ValidationError):
+            config.width = 64
+
+
+class TestSteps:
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"id": "S00", "type": "INIT", "substrate_z": 64},
+            {"id": "S01", "type": "DEPOSIT", "material": "OXIDE", "thickness": 12},
+            {"id": "S02", "type": "COAT", "thickness": 3},
+            {
+                "id": "S03",
+                "type": "PATTERN",
+                "open_intervals": [[48, 80]],
+                "mask_shift": 0,
+            },
+            {
+                "id": "S04",
+                "type": "ETCH",
+                "etchable_materials": ["OXIDE", "SI"],
+                "depth": 12,
+            },
+            {"id": "S05", "type": "STRIP"},
+            {
+                "id": "S07",
+                "type": "CMP",
+                "stop_z": 52,
+                "target_materials": ["METAL"],
+            },
+        ],
+    )
+    def test_all_seven_step_types_validate(self, payload: dict[str, Any]) -> None:
+        step = STEP_ADAPTER.validate_python(payload)
+        assert step.id == payload["id"]
+        assert step.type == payload["type"]
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"id": "S00", "type": "UNKNOWN"},
+            {"id": "S00", "type": "INIT", "substrate_z": 0},
+            {"id": "S00", "type": "DEPOSIT", "material": "AIR", "thickness": 1},
+            {"id": "S00", "type": "DEPOSIT", "material": "GOLD", "thickness": 1},
+            {"id": "S00", "type": "DEPOSIT", "material": "OXIDE", "thickness": 0},
+            {"id": "S00", "type": "COAT", "thickness": -1},
+            {"id": "S00", "type": "PATTERN", "open_intervals": []},
+            {"id": "S00", "type": "PATTERN", "open_intervals": [[5, 5]]},
+            {"id": "S00", "type": "PATTERN", "open_intervals": [[-1, 5]]},
+            {"id": "S00", "type": "ETCH", "etchable_materials": [], "depth": 1},
+            {"id": "S00", "type": "ETCH", "etchable_materials": ["AIR"], "depth": 1},
+            {
+                "id": "S00",
+                "type": "ETCH",
+                "etchable_materials": ["OXIDE", "OXIDE"],
+                "depth": 1,
+            },
+            {
+                "id": "S00",
+                "type": "CMP",
+                "stop_z": 0,
+                "target_materials": ["SI"],
+            },
+            {
+                "id": "S00",
+                "type": "CMP",
+                "stop_z": 0,
+                "target_materials": ["AIR"],
+            },
+            {
+                "id": "S00",
+                "type": "CMP",
+                "stop_z": -1,
+                "target_materials": ["METAL"],
+            },
+            {"id": "S00", "type": "STRIP", "thickness": 1},
+            {"id": "bad id!", "type": "STRIP"},
+            {"id": "", "type": "STRIP"},
+        ],
+    )
+    def test_invalid_steps_rejected(self, payload: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError):
+            STEP_ADAPTER.validate_python(payload)
+
+
+class TestRecipe:
+    def test_golden_recipe_validates(self) -> None:
+        recipe = Recipe.model_validate(valid_recipe_payload())
+        assert recipe.schema_version == "1.0"
+        assert recipe.recipe_id == "via_basic_v1"
+        assert len(recipe.steps) == 8
+        assert isinstance(recipe.steps, tuple)
+        assert recipe.step_by_id("S03").type == "PATTERN"
+
+    def test_json_round_trip(self) -> None:
+        recipe = Recipe.model_validate_json(json.dumps(valid_recipe_payload()))
+        assert recipe == Recipe.model_validate(valid_recipe_payload())
+
+    def test_empty_steps_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["steps"] = []
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_too_many_steps_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["steps"] = payload["steps"] + [
+            {"id": f"S{index:02d}", "type": "STRIP"} for index in range(8, 13)
+        ]
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_duplicate_step_ids_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["steps"][1]["id"] = "S00"
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_missing_init_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["steps"] = payload["steps"][1:]
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_init_not_first_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["steps"] = [payload["steps"][1], payload["steps"][0]] + payload["steps"][2:]
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_duplicate_init_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["steps"][3] = {"id": "S03", "type": "INIT", "substrate_z": 64}
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_init_substrate_mismatch_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["simulation"]["substrate_start_z"] = 60
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_pattern_interval_out_of_bounds_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["steps"][3]["open_intervals"] = [[120, 129]]
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    @pytest.mark.parametrize(
+        ("interval", "shift"),
+        [([[0, 4]], -1), ([[124, 128]], 4), ([[48, 80]], 60)],
+    )
+    def test_shifted_pattern_out_of_bounds_rejected(
+        self, interval: list[list[int]], shift: int
+    ) -> None:
+        payload = valid_recipe_payload()
+        payload["steps"][3]["open_intervals"] = interval
+        payload["steps"][3]["mask_shift"] = shift
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_cmp_stop_z_beyond_height_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["steps"][7]["stop_z"] = 97
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_wrong_schema_version_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["schema_version"] = "2.0"
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_missing_simulation_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        del payload["simulation"]
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_extra_fields_rejected(self) -> None:
+        payload = valid_recipe_payload()
+        payload["extra"] = True
+        with pytest.raises(ValidationError):
+            Recipe.model_validate(payload)
+
+    def test_recipe_is_frozen(self) -> None:
+        recipe = Recipe.model_validate(valid_recipe_payload())
+        with pytest.raises(ValidationError):
+            recipe.recipe_id = "other_recipe"
+
+    def test_unknown_step_lookup_raises_key_error(self) -> None:
+        recipe = Recipe.model_validate(valid_recipe_payload())
+        with pytest.raises(KeyError):
+            recipe.step_by_id("S99")
+
+
+class TestFaultSpec:
+    @pytest.mark.parametrize(
+        ("step_id", "fault_type", "parameters"),
+        [
+            ("S03", "MASK_SHIFT", {"mask_shift": 4}),
+            ("S03", "MASK_SHIFT", {"mask_shift": -3}),
+            ("S04", "OVERETCH", {"extra_depth": 2}),
+            ("S06", "UNDERDEPOSIT", {"delta": 4}),
+            ("S04", "PARTICLE_BLOCK", {"x_start": 50, "x_end": 52}),
+        ],
+    )
+    def test_valid_faults(self, step_id: str, fault_type: str, parameters: dict[str, int]) -> None:
+        fault = FaultSpec(step_id=step_id, fault_type=fault_type, parameters=parameters)
+        assert fault.fault_type == fault_type
+        assert fault.parameters == parameters
+
+    @pytest.mark.parametrize(
+        ("fault_type", "parameters"),
+        [
+            ("MASK_SHIFT", {"mask_shift": 0}),
+            ("MASK_SHIFT", {"mask_shift": 2}),
+            ("MASK_SHIFT", {"mask_shift": 7}),
+            ("MASK_SHIFT", {"dx": 4}),
+            ("MASK_SHIFT", {"mask_shift": 4, "extra": 1}),
+            ("OVERETCH", {"extra_depth": 1}),
+            ("OVERETCH", {"extra_depth": 7}),
+            ("OVERETCH", {"delta": 2}),
+            ("UNDERDEPOSIT", {"delta": 3}),
+            ("UNDERDEPOSIT", {"delta": 9}),
+            ("UNDERDEPOSIT", {"delta": 4.5}),
+            ("PARTICLE_BLOCK", {"x_start": 50, "x_end": 51}),
+            ("PARTICLE_BLOCK", {"x_start": 50, "x_end": 58}),
+            ("PARTICLE_BLOCK", {"x_start": -1, "x_end": 1}),
+            ("PARTICLE_BLOCK", {"x_start": 52, "x_end": 52}),
+            ("PARTICLE_BLOCK", {"x_start": 50}),
+        ],
+    )
+    def test_invalid_parameters_rejected(self, fault_type: str, parameters: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError):
+            FaultSpec(step_id="S03", fault_type=fault_type, parameters=parameters)
+
+    def test_empty_parameters_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={})
+
+    def test_unknown_fault_type_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            FaultSpec(
+                step_id="S03",
+                fault_type="SCRATCH",
+                parameters={"depth": 1},
+            )
+
+    def test_extra_fault_field_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            FaultSpec(
+                step_id="S03",
+                fault_type="MASK_SHIFT",
+                parameters={"mask_shift": 4},
+                note="hidden",
+            )
+
+    def test_fault_rejects_boolean_parameter(self) -> None:
+        with pytest.raises(ValidationError):
+            FaultSpec(
+                step_id="S03",
+                fault_type="MASK_SHIFT",
+                parameters={"mask_shift": True},
+            )
+
+    def test_compatible_faults_pass_recipe_check(self) -> None:
+        recipe = Recipe.model_validate(valid_recipe_payload())
+        for step_id, fault_type, parameters in [
+            ("S03", "MASK_SHIFT", {"mask_shift": 4}),
+            ("S04", "OVERETCH", {"extra_depth": 4}),
+            ("S04", "PARTICLE_BLOCK", {"x_start": 50, "x_end": 54}),
+            ("S06", "UNDERDEPOSIT", {"delta": 6}),
+        ]:
+            FaultSpec(
+                step_id=step_id, fault_type=fault_type, parameters=parameters
+            ).validate_against_recipe(recipe)
+
+    @pytest.mark.parametrize(
+        ("step_id", "fault_type", "parameters"),
+        [
+            ("S04", "MASK_SHIFT", {"mask_shift": 4}),
+            ("S03", "OVERETCH", {"extra_depth": 4}),
+            ("S03", "PARTICLE_BLOCK", {"x_start": 50, "x_end": 54}),
+            ("S01", "UNDERDEPOSIT", {"delta": 4}),
+            ("S03", "UNDERDEPOSIT", {"delta": 4}),
+            ("S99", "OVERETCH", {"extra_depth": 4}),
+        ],
+    )
+    def test_incompatible_faults_fail_recipe_check(
+        self, step_id: str, fault_type: str, parameters: dict[str, int]
+    ) -> None:
+        recipe = Recipe.model_validate(valid_recipe_payload())
+        fault = FaultSpec(step_id=step_id, fault_type=fault_type, parameters=parameters)
+        with pytest.raises(ValueError):
+            fault.validate_against_recipe(recipe)
+
+
+class TestObservationProfile:
+    def test_valid_profile(self) -> None:
+        profile = ObservationProfile(public_height_probe_x=(16, 32, 48, 64, 80, 96))
+        assert profile.image_shape == (48, 64)
+        assert profile.label_flip_probability == 0.02
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"public_height_probe_x": ()},
+            {"public_height_probe_x": (-1,)},
+            {"public_height_probe_x": (16, 16)},
+            {"public_height_probe_x": (16,), "image_shape": (0, 64)},
+            {"public_height_probe_x": (16,), "image_shape": (48, 0)},
+            {"public_height_probe_x": (16,), "label_flip_probability": -0.1},
+            {"public_height_probe_x": (16,), "label_flip_probability": 1.5},
+            {"public_height_probe_x": (16,), "height_sigma": 0.0},
+        ],
+    )
+    def test_invalid_profiles_rejected(self, kwargs: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError):
+            ObservationProfile(**kwargs)
+
+
+class TestPublicCase:
+    def test_valid_public_case(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        assert case.case_id == "CASE-001"
+        assert case.inspection_budget == 8
+        assert len(case.allowed_probes) == 3
+
+    def test_json_round_trip(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        assert PublicCase.model_validate_json(case.model_dump_json()) == case
+
+    def test_private_truth_fields_rejected(self) -> None:
+        payload = valid_public_case_payload()
+        payload["true_hypothesis"] = {
+            "step_id": "S03",
+            "fault_type": "MASK_SHIFT",
+            "parameters": {"mask_shift": 4},
+        }
+        with pytest.raises(ValidationError):
+            PublicCase.model_validate(payload)
+
+    def test_master_seed_rejected(self) -> None:
+        payload = valid_public_case_payload()
+        payload["master_seed"] = 20001
+        with pytest.raises(ValidationError):
+            PublicCase.model_validate(payload)
+
+    @pytest.mark.parametrize(
+        "file_field",
+        ["public_image_file", "published_observations_file"],
+    )
+    @pytest.mark.parametrize(
+        "bad_path",
+        ["C:/outside/observed.png", "/outside/observed.png", "../observed.png"],
+    )
+    def test_unsafe_paths_rejected(self, file_field: str, bad_path: str) -> None:
+        payload = valid_public_case_payload()
+        payload[file_field] = bad_path
+        with pytest.raises(ValidationError):
+            PublicCase.model_validate(payload)
+
+    @pytest.mark.parametrize(
+        "bad_hash",
+        ["sha256:abc", "sha256:" + "A" * 64, "md5:" + "a" * 64, "a" * 64],
+    )
+    def test_bad_recipe_hash_rejected(self, bad_hash: str) -> None:
+        payload = valid_public_case_payload()
+        payload["recipe_hash"] = bad_hash
+        with pytest.raises(ValidationError):
+            PublicCase.model_validate(payload)
+
+    @pytest.mark.parametrize(
+        "mutate",
+        [
+            lambda p: p.update({"inspection_budget": -1}),
+            lambda p: p.update({"allowed_probes": []}),
+            lambda p: p.update({"allowed_probes": ["HEIGHT_PROBE", "HEIGHT_PROBE"]}),
+            lambda p: p.update({"allowed_probes": ["XRAY"]}),
+            lambda p: p["observation_profile"].update({"public_height_probe_x": [16, 128]}),
+            lambda p: p["observation_profile"].update({"public_height_probe_x": [16, -1]}),
+            lambda p: p.update({"schema_version": "2.0"}),
+            lambda p: p.update({"case_id": "bad id!"}),
+        ],
+    )
+    def test_invalid_public_cases_rejected(self, mutate: Any) -> None:
+        payload = valid_public_case_payload()
+        mutate(payload)
+        with pytest.raises(ValidationError):
+            PublicCase.model_validate(payload)
+
+
+class TestPrivateTruth:
+    def test_valid_private_truth(self) -> None:
+        truth = PrivateTruth.model_validate(valid_private_truth_payload())
+        assert truth.true_hypothesis is not None
+        assert truth.true_hypothesis.fault_type == "MASK_SHIFT"
+
+    def test_no_fault_truth_allowed(self) -> None:
+        payload = valid_private_truth_payload()
+        payload["true_hypothesis"] = None
+        truth = PrivateTruth.model_validate(payload)
+        assert truth.true_hypothesis is None
+
+    def test_json_round_trip(self) -> None:
+        truth = PrivateTruth.model_validate(valid_private_truth_payload())
+        assert PrivateTruth.model_validate_json(truth.model_dump_json()) == truth
+
+    @pytest.mark.parametrize(
+        "mutate",
+        [
+            lambda p: p.update({"master_seed": -1}),
+            lambda p: p.update({"identifiability_tag": "unknown"}),
+            lambda p: p.update({"golden_final_grid_sha256": "bad"}),
+            lambda p: p.update({"faulty_final_grid_sha256": "sha256:xyz"}),
+            lambda p: p.update({"schema_version": "2.0"}),
+            lambda p: p.update({"extra": 1}),
+            lambda p: p.update(
+                {
+                    "true_hypothesis": {
+                        "step_id": "S03",
+                        "fault_type": "MASK_SHIFT",
+                        "parameters": {"mask_shift": 2},
+                    }
+                }
+            ),
+        ],
+    )
+    def test_invalid_private_truth_rejected(self, mutate: Any) -> None:
+        payload = valid_private_truth_payload()
+        mutate(payload)
+        with pytest.raises(ValidationError):
+            PrivateTruth.model_validate(payload)
+
+
+def test_all_public_models_are_frozen() -> None:
+    case = PublicCase.model_validate(valid_public_case_payload())
+    truth = PrivateTruth.model_validate(valid_private_truth_payload())
+    for model in (case, truth):
+        with pytest.raises(ValidationError):
+            model.case_id = "CASE-999"
+
+
+def test_json_schemas_are_generated() -> None:
+    for model in (SimulationConfig, Recipe, FaultSpec, PublicCase, PrivateTruth):
+        json_schema = model.model_json_schema()
+        assert json_schema["type"] == "object"
+        assert "properties" in json_schema
+
+
+def test_schema_version_constant() -> None:
+    assert schema.SCHEMA_VERSION == "1.0"
+
+
+def test_invalid_recipe_copy_does_not_mutate_source() -> None:
+    payload = valid_recipe_payload()
+    original = deepcopy(payload)
+    payload["steps"][0]["substrate_z"] = 0
+    with pytest.raises(ValidationError):
+        Recipe.model_validate(payload)
+    assert original["steps"][0]["substrate_z"] == 64

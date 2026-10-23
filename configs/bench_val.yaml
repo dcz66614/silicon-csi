@@ -1,0 +1,7 @@
+schema_version: "1.0"
+profile: val
+seeds:
+  start: 10000
+  end: 10099
+difficulty: standard
+max_simulations: 300

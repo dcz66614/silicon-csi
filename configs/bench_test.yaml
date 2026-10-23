@@ -1,0 +1,8 @@
+schema_version: "1.0"
+profile: test
+seeds:
+  start: 20000
+  end: 20099
+difficulty: standard
+max_simulations: 300
+freeze_after_run: true

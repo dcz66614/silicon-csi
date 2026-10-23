@@ -1,0 +1,7 @@
+schema_version: "1.0"
+profile: dev
+seeds:
+  start: 0
+  end: 199
+difficulty: standard
+max_simulations: 300

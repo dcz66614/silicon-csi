@@ -1,0 +1,33 @@
+# Virtual environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Local secrets and editor state
+.env
+.env.*
+.streamlit/
+.DS_Store
+Thumbs.db
+
+# Generated case data. The public case directory may be populated by the CLI.
+data/cases/*
+!data/cases/.gitkeep
+data/private/*
+!data/private/.gitkeep
+data/results/*
+!data/results/.gitkeep
+
+# Local logs
+*.log

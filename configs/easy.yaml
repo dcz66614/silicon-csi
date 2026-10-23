@@ -1,0 +1,14 @@
+schema_version: "1.0"
+profile: easy
+simulation:
+  width: 128
+  height: 96
+  substrate_start_z: 64
+  seed: 42
+observation:
+  image_shape: [48, 64]
+  label_flip_probability: 0.01
+  height_sigma: 0.5
+  public_height_probe_x: [16, 32, 48, 64, 80, 96]
+inspection_budget: 8
+max_simulations: 300
