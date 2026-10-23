@@ -189,6 +189,23 @@ class TestPngAndTimelineExport:
         assert payload["snapshots"][-1]["digest"] == EXPECTED_FINAL_DIGEST
         assert payload["images"] == {"final": "final.png", "timeline": "timeline.png"}
 
+    def test_timeline_json_has_no_seed(self, tmp_path: Path) -> None:
+        result = golden_result()
+        manifest = export_simulation(result, tmp_path)
+        payload = json.loads(manifest.timeline_json.read_text(encoding="utf-8"))
+
+        def keys(node):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    yield key
+                    yield from keys(value)
+            elif isinstance(node, list):
+                for item in node:
+                    yield from keys(item)
+
+        assert "seed" not in set(keys(payload))
+        assert payload["simulation"] == {"width": 128, "height": 96, "substrate_start_z": 64}
+
     def test_timeline_sheet_uses_fixed_frame_size(self, tmp_path: Path) -> None:
         result = golden_result()
         manifest = export_simulation(result, tmp_path)

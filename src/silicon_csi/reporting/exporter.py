@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from silicon_csi.config import PublicSimulationConfig
 from silicon_csi.core.simulator import SimulationResult
 from silicon_csi.reporting.plots import WATERMARK, render_grid, render_timeline
 
@@ -81,7 +82,11 @@ def export_simulation(
         "schema_version": EXPORT_SCHEMA_VERSION,
         "artifact_type": "simulation_timeline",
         "recipe_id": result.recipe_id,
-        "simulation": result.config.model_dump(),
+        "simulation": PublicSimulationConfig(
+            width=result.config.width,
+            height=result.config.height,
+            substrate_start_z=result.config.substrate_start_z,
+        ).model_dump(),
         "simulation_units": "cell",
         "coordinate_system": "origin top-left; x increases right, z increases down; grid[z, x]",
         "watermark": WATERMARK,
