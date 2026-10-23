@@ -493,3 +493,89 @@ configuration, while blueprint 9.2 public cases do not.
 
 P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
 schemas, without mutating the source recipe.
+## P0 fix2 / public-model subclass sealing / 2026-10-23
+
+### Scope
+
+This pass closes the truth-isolation hole left by the P0 fix batch. Blueprint
+9.2 says a public case must never carry a seed in any form. The previous split
+only removed `seed` from the serialized schema; pydantic still accepted a
+`SimulationConfig` instance for `PublicCase.simulation`, so the in-memory
+object kept `seed` while JSON silently dropped it.
+
+### Root cause
+
+Pydantic accepts a subclass instance wherever the annotated type is its base
+class. `SimulationConfig` subclassed `PublicSimulationConfig`, so
+`PublicCase.simulation` (annotated `PublicSimulationConfig`) accepted the
+private config unchanged.
+
+### Decision: reject private instances and seal public models
+
+Two options were allowed: reject the subclass instance, or rebuild the value as
+a plain `PublicSimulationConfig`. This pass rejects the instance and removes the
+inheritance. Rebuilding would only defend the fields known today; sealing also
+closes the same path for `ObservationProfile`, `PublicCase` inside
+`CaseBundle`, and any future public model. A private simulation config is not a
+valid public input at all, so a validation error is clearer than silently
+discarding data.
+
+- `src/silicon_csi/config.py`: added `PublicModel`. Its `__init_subclass__`
+  rejects any subclass of a direct public model, so no public type can gain
+  private fields. `PublicSimulationConfig` now extends `PublicModel`.
+- `SimulationConfig` no longer inherits `PublicSimulationConfig`; it is a
+  standalone `StrictModel` with `width`, `height`, `substrate_start_z`, and
+  `seed`. Both simulation classes share the range validator through
+  `_validate_substrate_start`.
+- `src/silicon_csi/cases/schema.py`: `ObservationProfile` and `PublicCase`
+  extend `PublicModel`; `Recipe` and `PrivateTruth` remain private
+  `StrictModel`s.
+
+### Tests added
+
+- `tests/unit/test_schema.py`:
+  - `test_private_config_is_not_a_public_subclass`
+  - `TestPublicModelSealing::test_public_models_reject_private_subclasses`
+    for `PublicSimulationConfig`, `ObservationProfile`, and `PublicCase`
+  - `test_simulation_config_instance_with_seed_rejected` (the reported
+    reproduction)
+  - `test_plain_public_simulation_instance_has_no_seed`, asserting the exact
+    result type and `hasattr(..., "seed") is False`
+- `tests/integration/test_truth_firewall.py`:
+  - `test_private_simulation_config_cannot_be_passed_as_public`
+  - `test_public_models_are_sealed_against_private_subclasses`
+
+### Evidence
+
+- Positive: `PublicCase.model_validate` with a plain
+  `PublicSimulationConfig` yields `type(case.simulation) is
+  PublicSimulationConfig` and no `seed` attribute.
+- Negative: injecting
+  `SimulationConfig(width=128, height=96, substrate_start_z=64, seed=777)`
+  into the same payload raises `ValidationError` (`model_type`).
+- Sealing: `type("LeakyPublicCase", (PublicCase,), {})` raises
+  `TypeError: public models are sealed ...`.
+
+### Final verification
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 400 passed in 0.98s
+
+.\.venv\Scripts\ruff.exe check .
+# All checks passed!
+
+.\.venv\Scripts\ruff.exe format --check .
+# 58 files already formatted
+```
+
+### Deviations from the blueprint
+
+NONE. `PublicSimulationConfig` still matches the three public fields in
+blueprint 9.2; `SimulationConfig` still carries the private seed for recipes
+and the simulator.
+
+### Next task
+
+P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
+schemas, without mutating the source recipe.
