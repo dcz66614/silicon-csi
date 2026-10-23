@@ -8,10 +8,19 @@ carry a ground-truth field.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from pathlib import PurePosixPath, PureWindowsPath
+from types import MappingProxyType
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, StrictInt, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    StrictInt,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from silicon_csi.config import PublicSimulationConfig, SimulationConfig, StrictModel
 
@@ -212,7 +221,16 @@ class FaultSpec(StrictModel):
 
     step_id: StepId
     fault_type: FaultType
-    parameters: dict[str, StrictInt] = Field(min_length=1)
+    parameters: Mapping[str, StrictInt] = Field(min_length=1)
+
+    @field_validator("parameters", mode="after")
+    @classmethod
+    def _freeze_parameters(cls, value: Mapping[str, int]) -> Mapping[str, int]:
+        return MappingProxyType(dict(value))
+
+    @field_serializer("parameters")
+    def _serialize_parameters(self, value: Mapping[str, int]) -> dict[str, int]:
+        return dict(value)
 
     @model_validator(mode="after")
     def _validate_parameters(self) -> FaultSpec:

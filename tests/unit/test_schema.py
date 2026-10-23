@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
@@ -401,6 +402,35 @@ class TestFaultSpec:
     def test_empty_parameters_rejected(self) -> None:
         with pytest.raises(ValidationError):
             FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={})
+
+    def test_parameters_are_deeply_immutable(self) -> None:
+        fault = FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={"mask_shift": 4})
+        assert isinstance(fault.parameters, Mapping)
+        with pytest.raises(TypeError):
+            fault.parameters["mask_shift"] = 999  # type: ignore[index]
+        with pytest.raises(TypeError):
+            del fault.parameters["mask_shift"]  # type: ignore[attr-defined]
+        with pytest.raises(AttributeError):
+            fault.parameters.update({"mask_shift": 999})  # type: ignore[attr-defined]
+        with pytest.raises(AttributeError):
+            fault.parameters.pop("mask_shift")  # type: ignore[attr-defined]
+        with pytest.raises(AttributeError):
+            fault.parameters.clear()  # type: ignore[attr-defined]
+        assert fault.parameters["mask_shift"] == 4
+
+    def test_parameters_copy_their_source_mapping(self) -> None:
+        source = {"mask_shift": 4}
+        fault = FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters=source)
+        source["mask_shift"] = 3
+        source["extra"] = 1
+        assert dict(fault.parameters) == {"mask_shift": 4}
+
+    def test_parameters_serialize_as_a_plain_json_object(self) -> None:
+        fault = FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={"mask_shift": 4})
+        dumped = fault.model_dump()
+        assert dumped["parameters"] == {"mask_shift": 4}
+        assert type(dumped["parameters"]) is dict
+        assert FaultSpec.model_validate_json(fault.model_dump_json()) == fault
 
     def test_unknown_fault_type_rejected(self) -> None:
         with pytest.raises(ValidationError):
