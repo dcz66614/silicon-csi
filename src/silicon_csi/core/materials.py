@@ -41,7 +41,7 @@ COLOR_LEGEND: dict[str, tuple[int, int, int]] = {
 def material_from_code(code: int) -> Material:
     """Return the material for ``code`` or raise ``ValueError``."""
 
-    if isinstance(code, bool) or not isinstance(code, (int, np.integer)):
+    if isinstance(code, bool) or not isinstance(code, int | np.integer):
         raise ValueError(f"material code must be an integer, received {type(code).__name__}")
     try:
         return Material(int(code))

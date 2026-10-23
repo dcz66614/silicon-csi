@@ -33,7 +33,7 @@ def _validate_grid(grid: np.ndarray) -> None:
 
 
 def _positive_int(value: object, field: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+    if isinstance(value, bool) or not isinstance(value, int | np.integer):
         raise GeometryError(f"{field} must be an integer")
     if value <= 0:
         raise GeometryError(f"{field} must be positive")
@@ -88,7 +88,7 @@ def coat(grid: np.ndarray, thickness: int) -> np.ndarray:
 def _normalise_intervals(
     intervals: Iterable[Sequence[int]], mask_shift: int, width: int
 ) -> list[tuple[int, int]]:
-    if isinstance(mask_shift, bool) or not isinstance(mask_shift, (int, np.integer)):
+    if isinstance(mask_shift, bool) or not isinstance(mask_shift, int | np.integer):
         raise GeometryError("mask_shift must be an integer")
     shifted: list[tuple[int, int]] = []
     raw = list(intervals)
@@ -99,7 +99,7 @@ def _normalise_intervals(
             raise GeometryError("each open interval must be a (start, end) pair")
         start, end = interval
         for value, label in ((start, "start"), (end, "end")):
-            if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+            if isinstance(value, bool) or not isinstance(value, int | np.integer):
                 raise GeometryError(f"open interval {label} must be an integer")
         start = int(start) + int(mask_shift)
         end = int(end) + int(mask_shift)
@@ -177,7 +177,7 @@ def etch(
     count = _positive_int(depth, "depth")
     blocked = set()
     for column in blocked_columns:
-        if isinstance(column, bool) or not isinstance(column, (int, np.integer)):
+        if isinstance(column, bool) or not isinstance(column, int | np.integer):
             raise GeometryError("blocked columns must be integers")
         if not 0 <= int(column) < grid.shape[1]:
             raise GeometryError(f"blocked column {column} is outside the grid width")
@@ -210,7 +210,7 @@ def cmp_planar(
     """Set removable materials to AIR for all cells with ``z < stop_z``."""
 
     _validate_grid(grid)
-    if isinstance(stop_z, bool) or not isinstance(stop_z, (int, np.integer)):
+    if isinstance(stop_z, bool) or not isinstance(stop_z, int | np.integer):
         raise GeometryError("stop_z must be an integer")
     if not 0 <= int(stop_z) <= grid.shape[0]:
         raise GeometryError(f"stop_z must be within 0..{grid.shape[0]}")

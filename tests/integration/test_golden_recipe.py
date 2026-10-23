@@ -14,7 +14,7 @@ from silicon_csi.core.materials import MATERIAL_COLORS, Material
 from silicon_csi.core.simulator import simulate
 from silicon_csi.core.state import grid_digest
 from silicon_csi.reporting.exporter import export_simulation
-from silicon_csi.reporting.plots import WATERMARK, render_grid
+from silicon_csi.reporting.plots import DEFAULT_SCALE, LABEL_HEIGHT, WATERMARK, render_grid
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RECIPE_PATH = PROJECT_ROOT / "recipes" / "via_basic_v1.json"
@@ -125,6 +125,28 @@ class TestGoldenGeometry:
 
 
 class TestPngAndTimelineExport:
+    def test_export_matches_final_digest_after_attempted_write(self, tmp_path: Path) -> None:
+        result = golden_result()
+        with pytest.raises(ValueError):
+            result.final_grid.setflags(write=True)
+        with pytest.raises(ValueError, match="read-only"):
+            result.final_grid[0, 0] = Material.METAL
+
+        manifest = export_simulation(result, tmp_path)
+        payload = json.loads(manifest.timeline_json.read_text(encoding="utf-8"))
+        assert manifest.final_digest == payload["final_digest"] == result.final_digest
+        assert result.final_digest == grid_digest(result.final_grid) == EXPECTED_FINAL_DIGEST
+        for snapshot, entry in zip(result.snapshots, payload["snapshots"], strict=True):
+            assert entry["digest"] == snapshot.digest == grid_digest(snapshot.grid)
+
+        with Image.open(manifest.final_png) as image:
+            pixels = np.asarray(image.convert("RGB"))
+        height = result.final_grid.shape[0]
+        exported_rgb = pixels[LABEL_HEIGHT : LABEL_HEIGHT + height * DEFAULT_SCALE]
+        exported_rgb = exported_rgb[::DEFAULT_SCALE, ::DEFAULT_SCALE]
+        palette = np.asarray(MATERIAL_COLORS, dtype=np.uint8)
+        assert np.array_equal(exported_rgb, palette[result.final_grid])
+
     def test_export_writes_final_png_timeline_and_json(self, tmp_path: Path) -> None:
         result = golden_result()
         manifest = export_simulation(result, tmp_path)

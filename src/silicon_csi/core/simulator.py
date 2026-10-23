@@ -49,7 +49,7 @@ class StepOverride:
             raise TypeError("StepOverride.step must be a validated step model")
         blocked = frozenset(self.blocked_columns)
         for column in blocked:
-            if isinstance(column, bool) or not isinstance(column, (int, np.integer)):
+            if isinstance(column, bool) or not isinstance(column, int | np.integer):
                 raise ValueError("blocked_columns must contain integers")
             if column < 0:
                 raise ValueError("blocked_columns must be non-negative")

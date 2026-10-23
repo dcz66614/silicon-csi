@@ -80,6 +80,32 @@ class TestSimulationShape:
 
 
 class TestSnapshotHistory:
+    @pytest.mark.parametrize("snapshot_index", [0, 2, -1], ids=["initial", "intermediate", "final"])
+    @pytest.mark.parametrize("accessor", ["grid", "to_readonly"])
+    @pytest.mark.parametrize("method", ["setflags", "flags"])
+    def test_snapshot_writes_cannot_be_reenabled(
+        self, snapshot_index: int, accessor: str, method: str
+    ) -> None:
+        result = simulate(make_recipe())
+        snapshot = result.snapshots[snapshot_index]
+        before = snapshot.grid.copy()
+        digests = result.snapshot_digests
+        grid = snapshot.grid if accessor == "grid" else snapshot.to_readonly()
+
+        with pytest.raises(ValueError):
+            if method == "setflags":
+                grid.setflags(write=True)
+            else:
+                grid.flags.writeable = True
+        with pytest.raises(ValueError, match="read-only"):
+            grid[0, 0] = Material.METAL
+
+        assert np.array_equal(snapshot.grid, before)
+        assert result.snapshot_digests == digests
+        for stored in result.snapshots:
+            assert stored.digest == grid_digest(stored.grid)
+        assert result.final_digest == grid_digest(result.final_grid)
+
     def test_later_steps_do_not_mutate_earlier_snapshots(self) -> None:
         result = simulate(make_recipe())
         assert np.all(result.snapshots[1].grid[64:, :] == Material.SI)

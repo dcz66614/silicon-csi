@@ -52,7 +52,7 @@ class WorldState:
         validate_world_grid(self.grid)
         if (
             isinstance(self.step_index, bool)
-            or not isinstance(self.step_index, (int, np.integer))
+            or not isinstance(self.step_index, int | np.integer)
             or self.step_index < 0
         ):
             raise ValueError("step_index must be a non-negative integer")
@@ -73,7 +73,7 @@ class WorldState:
 class Snapshot:
     """An immutable historical view of a world.
 
-    Construction always copies and write-protects the array so later process
+    Construction copies the array into immutable bytes so later process
     steps cannot mutate stored history.
     """
 
@@ -85,12 +85,13 @@ class Snapshot:
     def __post_init__(self) -> None:
         copied = np.array(self.grid, dtype=np.uint8, copy=True)
         validate_world_grid(copied)
-        copied.setflags(write=False)
+        # Immutable backing storage prevents callers from re-enabling writes.
+        copied = np.frombuffer(copied.tobytes(), dtype=np.uint8).reshape(copied.shape)
         object.__setattr__(self, "grid", copied)
         object.__setattr__(self, "digest", grid_digest(copied))
         if (
             isinstance(self.step_index, bool)
-            or not isinstance(self.step_index, (int, np.integer))
+            or not isinstance(self.step_index, int | np.integer)
             or self.step_index < 0
         ):
             raise ValueError("step_index must be a non-negative integer")
