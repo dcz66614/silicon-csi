@@ -349,3 +349,25 @@ class PrivateTruth(StrictModel):
     identifiability_tag: IdentifiabilityTag = "requires_validation"
     golden_final_grid_sha256: Sha256
     faulty_final_grid_sha256: Sha256
+
+
+class CaseBundle(StrictModel):
+    """One public case paired with its private truth under the same case id.
+
+    The two halves stay separate objects so that public serialization can only
+    emit ``public_case``; ``PrivateTruth`` never becomes reachable from it.
+    """
+
+    schema_version: SchemaVersion = SCHEMA_VERSION
+    public_case: PublicCase
+    private_truth: PrivateTruth
+
+    @model_validator(mode="after")
+    def _validate_same_case(self) -> CaseBundle:
+        if self.public_case.case_id != self.private_truth.case_id:
+            raise ValueError("public_case and private_truth must share the same case_id")
+        return self
+
+    @property
+    def case_id(self) -> str:
+        return self.public_case.case_id

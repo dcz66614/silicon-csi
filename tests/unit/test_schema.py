@@ -12,6 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from silicon_csi.cases import schema
 from silicon_csi.cases.schema import (
+    CaseBundle,
     FaultSpec,
     ObservationProfile,
     PrivateTruth,
@@ -676,10 +677,78 @@ class TestPrivateTruth:
             PrivateTruth.model_validate(payload)
 
 
+def valid_case_bundle() -> CaseBundle:
+    return CaseBundle(
+        public_case=PublicCase.model_validate(valid_public_case_payload()),
+        private_truth=PrivateTruth.model_validate(valid_private_truth_payload()),
+    )
+
+
+class TestCaseBundle:
+    def test_bundle_pairs_public_case_and_private_truth(self) -> None:
+        bundle = valid_case_bundle()
+        assert bundle.case_id == "CASE-001"
+        assert bundle.public_case.case_id == bundle.private_truth.case_id
+        assert bundle.private_truth.true_hypothesis is not None
+
+    def test_bundle_allows_no_fault_truth(self) -> None:
+        payload = valid_private_truth_payload()
+        payload["true_hypothesis"] = None
+        bundle = CaseBundle(
+            public_case=PublicCase.model_validate(valid_public_case_payload()),
+            private_truth=PrivateTruth.model_validate(payload),
+        )
+        assert bundle.private_truth.true_hypothesis is None
+
+    def test_bundle_rejects_mismatched_case_ids(self) -> None:
+        truth_payload = valid_private_truth_payload()
+        truth_payload["case_id"] = "CASE-999"
+        with pytest.raises(ValidationError, match="same case_id"):
+            CaseBundle(
+                public_case=PublicCase.model_validate(valid_public_case_payload()),
+                private_truth=PrivateTruth.model_validate(truth_payload),
+            )
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {},
+            {"public_case": valid_public_case_payload()},
+            {"private_truth": valid_private_truth_payload()},
+        ],
+    )
+    def test_bundle_requires_both_halves(self, payload: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError):
+            CaseBundle.model_validate(payload)
+
+    def test_bundle_rejects_extra_fields(self) -> None:
+        payload = valid_case_bundle().model_dump()
+        payload["leaked_truth"] = True
+        with pytest.raises(ValidationError):
+            CaseBundle.model_validate(payload)
+
+    def test_bundle_json_round_trip(self) -> None:
+        bundle = valid_case_bundle()
+        assert CaseBundle.model_validate_json(bundle.model_dump_json()) == bundle
+
+    def test_bundle_is_frozen(self) -> None:
+        bundle = valid_case_bundle()
+        with pytest.raises(ValidationError):
+            bundle.public_case = PublicCase.model_validate(valid_public_case_payload())
+
+    def test_public_half_serializes_without_private_truth(self) -> None:
+        bundle = valid_case_bundle()
+        public_payload = json.loads(bundle.public_case.model_dump_json())
+        assert "private_truth" not in public_payload
+        assert "true_hypothesis" not in public_payload
+        assert "master_seed" not in public_payload
+
+
 def test_all_public_models_are_frozen() -> None:
     case = PublicCase.model_validate(valid_public_case_payload())
     truth = PrivateTruth.model_validate(valid_private_truth_payload())
-    for model in (case, truth):
+    bundle = valid_case_bundle()
+    for model in (case, truth, bundle):
         with pytest.raises(ValidationError):
             model.case_id = "CASE-999"
 
@@ -692,6 +761,7 @@ def test_json_schemas_are_generated() -> None:
         FaultSpec,
         PublicCase,
         PrivateTruth,
+        CaseBundle,
     ):
         json_schema = model.model_json_schema()
         assert json_schema["type"] == "object"
