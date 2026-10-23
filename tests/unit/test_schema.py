@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import pickle
 from collections.abc import Mapping
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_core import PydanticSerializationError
 
 from silicon_csi.cases import schema
 from silicon_csi.cases.schema import (
@@ -21,7 +24,12 @@ from silicon_csi.cases.schema import (
     Recipe,
     Step,
 )
-from silicon_csi.config import PublicModel, PublicSimulationConfig, SimulationConfig
+from silicon_csi.config import (
+    PublicModel,
+    PublicSimulationConfig,
+    SimulationConfig,
+    StrictModel,
+)
 
 STEP_ADAPTER = TypeAdapter(Step)
 VALID_HASH = "sha256:" + "a" * 64
@@ -990,26 +998,128 @@ class TestCaseBundle:
             CaseBundle.model_validate(payload)
 
     def test_bundle_rejects_extra_fields(self) -> None:
-        payload = valid_case_bundle().model_dump()
-        payload["leaked_truth"] = True
+        payload = {
+            "public_case": valid_public_case_payload(),
+            "private_truth": valid_private_truth_payload(),
+            "leaked_truth": True,
+        }
         with pytest.raises(ValidationError):
             CaseBundle.model_validate(payload)
 
-    def test_bundle_json_round_trip(self) -> None:
+    def test_bundle_validates_from_an_explicit_json_payload(self) -> None:
         bundle = valid_case_bundle()
-        assert CaseBundle.model_validate_json(bundle.model_dump_json()) == bundle
+        payload = {
+            "public_case": valid_public_case_payload(),
+            "private_truth": valid_private_truth_payload(),
+        }
+        assert CaseBundle.model_validate_json(json.dumps(payload)) == bundle
 
     def test_bundle_is_frozen(self) -> None:
         bundle = valid_case_bundle()
         with pytest.raises(ValidationError):
             bundle.public_case = PublicCase.model_validate(valid_public_case_payload())
 
-    def test_public_half_serializes_without_private_truth(self) -> None:
+    @pytest.mark.parametrize("mode", ["python", "json"])
+    def test_whole_bundle_model_dump_is_rejected(self, mode: str) -> None:
+        with pytest.raises(TypeError, match="cannot be exported as a whole"):
+            valid_case_bundle().model_dump(mode=mode)
+
+    def test_whole_bundle_model_dump_json_is_rejected(self) -> None:
+        with pytest.raises(TypeError, match="cannot be exported as a whole"):
+            valid_case_bundle().model_dump_json()
+
+    @pytest.mark.parametrize("dump", ["dump_python", "dump_json"])
+    def test_type_adapter_export_is_rejected(self, dump: str) -> None:
+        adapter = TypeAdapter(CaseBundle)
+        export = getattr(adapter, dump)
+
+        with pytest.raises(PydanticSerializationError, match="cannot be exported as a whole"):
+            export(valid_case_bundle())
+
+    def test_base_model_serialization_and_nested_bundles_are_rejected(self) -> None:
+        class Container(StrictModel):
+            bundle: CaseBundle
+
         bundle = valid_case_bundle()
-        public_payload = json.loads(bundle.public_case.model_dump_json())
+        container = Container(bundle=bundle)
+
+        with pytest.raises(PydanticSerializationError, match="cannot be exported as a whole"):
+            BaseModel.model_dump(bundle)
+        with pytest.raises(PydanticSerializationError, match="cannot be exported as a whole"):
+            BaseModel.model_dump_json(bundle)
+        with pytest.raises(PydanticSerializationError, match="cannot be exported as a whole"):
+            container.model_dump()
+        with pytest.raises(PydanticSerializationError, match="cannot be exported as a whole"):
+            container.model_dump_json()
+
+    def test_whole_bundle_pickle_is_rejected(self) -> None:
+        bundle = valid_case_bundle()
+        with pytest.raises(TypeError, match="pickle"):
+            pickle.dumps(bundle)
+        with pytest.raises(TypeError, match="pickle"):
+            bundle.__reduce__()
+        with pytest.raises(TypeError, match="pickle"):
+            bundle.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
+        with pytest.raises(TypeError, match="pickle"):
+            bundle.__getstate__()
+
+    def test_whole_bundle_copy_is_rejected(self) -> None:
+        bundle = valid_case_bundle()
+        with pytest.raises(TypeError, match="copy"):
+            copy.copy(bundle)
+        with pytest.raises(TypeError, match="deepcopy"):
+            copy.deepcopy(bundle)
+        with pytest.raises(TypeError, match="model_copy"):
+            bundle.model_copy()
+
+    def test_export_public_contains_only_the_public_half(self) -> None:
+        bundle = valid_case_bundle()
+        public_payload = bundle.export_public()
+        serialized = json.dumps(public_payload)
+
+        assert public_payload == bundle.public_case.model_dump(mode="json")
+        assert public_payload["case_id"] == "CASE-001"
         assert "private_truth" not in public_payload
-        assert "true_hypothesis" not in public_payload
-        assert "master_seed" not in public_payload
+        assert "master_seed" not in serialized
+        assert "true_hypothesis" not in serialized
+
+    def test_write_private_writes_inside_data_private(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        bundle = valid_case_bundle()
+
+        target = bundle.write_private("data/private/CASE-001.json")
+
+        assert target == (tmp_path / "data" / "private" / "CASE-001.json").resolve()
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        assert payload["private_truth"]["master_seed"] == 20001
+        assert payload["private_truth"]["true_hypothesis"]["parameters"]["mask_shift"] == 4
+        assert CaseBundle.model_validate(payload) == bundle
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "data/cases/CASE-001.json",
+            "data/private",
+            "data/private/../cases/CASE-001.json",
+            "data/private_notes/CASE-001.json",
+            "private/CASE-001.json",
+            "CASE-001.json",
+            "C:/tmp/CASE-001.json",
+            "/data/private/CASE-001.json",
+            "\\data\\private\\CASE-001.json",
+            "data/private::$DATA",
+            "data/PRIVAT~1/CASE-001.json",
+        ],
+    )
+    def test_write_private_rejects_paths_outside_data_private(
+        self, path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(ValueError):
+            valid_case_bundle().write_private(path)
+        assert not (tmp_path / "data").exists()
 
 
 def test_all_public_models_are_frozen() -> None:

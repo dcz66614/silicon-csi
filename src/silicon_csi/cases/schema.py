@@ -7,11 +7,12 @@ carry a ground-truth field.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NoReturn
 
 from pydantic import (
     AfterValidator,
@@ -19,6 +20,7 @@ from pydantic import (
     StrictInt,
     field_serializer,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -127,6 +129,32 @@ def _validate_public_path(value: str, *, base: Path | None = None) -> str:
     if resolved == private_root or private_root in resolved.parents:
         raise ValueError("public paths must not point into data/private")
     return value
+
+
+def _validate_private_write_path(value: str | Path, *, base: Path | None = None) -> Path:
+    """Return a resolved path proven to name a file under ``data/private``.
+
+    This is the inverse of ``_validate_public_path``. The same Windows alias
+    normalisation applies (separators, trailing dots/spaces, NTFS streams, and
+    8.3 short names), so a private write cannot be redirected into the public
+    tree by spelling the directory differently.
+    """
+
+    raw = str(value)
+    _validate_relative_path(raw)
+    parts = _normalise_public_parts(raw)
+    if parts[:2] != PRIVATE_DATA_PARTS or len(parts) < 3:
+        raise ValueError("private writes must target a file under data/private")
+
+    root = Path.cwd() if base is None else Path(base)
+    private_root = (root / "data" / "private").resolve(strict=False)
+    try:
+        target = (root / raw).resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("private write path could not be resolved") from exc
+    if target == private_root or private_root not in target.parents:
+        raise ValueError("private writes must target a file under data/private")
+    return target
 
 
 Sha256 = Annotated[str, AfterValidator(_validate_sha256)]
@@ -414,11 +442,23 @@ class PrivateTruth(StrictModel):
     faulty_final_grid_sha256: Sha256
 
 
-class CaseBundle(StrictModel):
-    """One public case paired with its private truth under the same case id.
+def _reject_bundle_export(operation: str) -> NoReturn:
+    raise TypeError(
+        f"CaseBundle.{operation} is blocked: a bundle carries private truth and "
+        "cannot be exported as a whole; use export_public() for the public half "
+        "or write_private() for data/private storage"
+    )
 
-    The two halves stay separate objects so that public serialization can only
-    emit ``public_case``; ``PrivateTruth`` never becomes reachable from it.
+
+class CaseBundle(StrictModel):
+    """Private-side container pairing a public case with its private truth.
+
+    A bundle is deliberately not a public model and must never leave the private
+    layer as a whole: it holds ``PrivateTruth`` (including ``master_seed`` and
+    ``true_hypothesis``). Whole-bundle ``model_dump``, ``model_dump_json``,
+    pickle, and copy/deepcopy are therefore rejected. Use ``export_public`` to
+    export only the ``public_case`` half, or ``write_private`` to persist the
+    full bundle under ``data/private``.
     """
 
     schema_version: SchemaVersion = SCHEMA_VERSION
@@ -439,3 +479,61 @@ class CaseBundle(StrictModel):
     @property
     def case_id(self) -> str:
         return self.public_case.case_id
+
+    def export_public(self) -> dict[str, Any]:
+        """Return only the public half as a JSON-compatible mapping."""
+
+        return self.public_case.model_dump(mode="json")
+
+    def write_private(self, path: str | Path) -> Path:
+        """Write the full bundle to ``data/private`` and return the target path.
+
+        The resolved target must stay under ``data/private``; any other location
+        raises ``ValueError`` before the filesystem is touched.
+        """
+
+        target = _validate_private_write_path(path)
+        payload = {
+            "schema_version": self.schema_version,
+            "public_case": self.public_case.model_dump(mode="json"),
+            "private_truth": self.private_truth.model_dump(mode="json"),
+        }
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        return target
+
+    def model_dump(self, *args: Any, **kwargs: Any) -> NoReturn:
+        _reject_bundle_export("model_dump")
+
+    def model_dump_json(self, *args: Any, **kwargs: Any) -> NoReturn:
+        _reject_bundle_export("model_dump_json")
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> NoReturn:
+        _reject_bundle_export("model_copy")
+
+    def __copy__(self) -> NoReturn:
+        _reject_bundle_export("copy")
+
+    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> NoReturn:
+        _reject_bundle_export("deepcopy")
+
+    def __reduce__(self) -> NoReturn:
+        _reject_bundle_export("pickle")
+
+    def __reduce_ex__(self, protocol: int) -> NoReturn:
+        _reject_bundle_export("pickle")
+
+    def __getstate__(self) -> NoReturn:
+        _reject_bundle_export("pickle")
+
+    @model_serializer(mode="plain")
+    def _forbid_whole_bundle_serialization(self) -> Any:
+        _reject_bundle_export("serialization")

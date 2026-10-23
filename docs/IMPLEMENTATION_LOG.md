@@ -924,3 +924,119 @@ only subclass, pickle, and rooted-path escape routes now re-enter validation.
 
 P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
 schemas, without mutating the source recipe.
+
+## P0 fix6 / REVIEW_P0fix5 CaseBundle export leak / 2026-10-23
+
+### Scope
+
+This pass responds only to the single HIGH finding in `REVIEW_P0fix5`:
+`CaseBundle` inherited generic serialization, so a whole-bundle `model_dump`,
+`model_dump_json`, `TypeAdapter`, pickle, or copy could carry `private_truth`
+including `master_seed` and `true_hypothesis`. Public case fields, the
+public/private split, and P1 code are unchanged.
+
+### Five pieces of evidence
+
+1. **Changed files and module rationale**
+
+   - `src/silicon_csi/cases/schema.py`: `CaseBundle` is now an explicitly
+     private-side container. Whole-bundle `model_dump`, `model_dump_json`,
+     `model_copy`, `copy`, `deepcopy`, and pickle raise `TypeError`; a plain
+     `model_serializer` backstop rejects `TypeAdapter`, direct `BaseModel`
+     calls, and nested containers. `export_public()` returns only
+     `public_case`. `write_private()` persists the full bundle, but only after
+     `_validate_private_write_path` proves the resolved target stays inside
+     `data/private`.
+   - `tests/unit/test_schema.py`: real regression tests for every blocked
+     export path, the public export, and the private-write path guard.
+   - `docs/IMPLEMENTATION_LOG.md`: this entry.
+
+2. **Minimal runnable commands**
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m pytest -q
+   .\.venv\Scripts\ruff.exe check .
+   .\.venv\Scripts\ruff.exe format --check .
+   ```
+
+3. **Real tests and new coverage**
+
+   ```text
+   .\.venv\Scripts\python.exe -m pytest -q
+   517 passed in 1.18s
+
+   .\.venv\Scripts\ruff.exe check .
+   All checks passed!
+
+   .\.venv\Scripts\ruff.exe format --check .
+   58 files already formatted
+   ```
+
+   Targeted file run: `tests/unit/test_schema.py` — 255 passed in 0.45s.
+
+   New/updated tests are all in `tests/unit/test_schema.py` under
+   `TestCaseBundle`:
+
+   - `test_whole_bundle_model_dump_is_rejected` (python and json modes)
+   - `test_whole_bundle_model_dump_json_is_rejected`
+   - `test_type_adapter_export_is_rejected` (`dump_python`, `dump_json`)
+   - `test_base_model_serialization_and_nested_bundles_are_rejected`
+   - `test_whole_bundle_pickle_is_rejected`
+   - `test_whole_bundle_copy_is_rejected`
+   - `test_export_public_contains_only_the_public_half`
+   - `test_write_private_writes_inside_data_private`
+   - `test_write_private_rejects_paths_outside_data_private`
+   - `test_bundle_validates_from_an_explicit_json_payload` and
+     `test_bundle_rejects_extra_fields` were rewritten to build explicit
+     payloads instead of calling the now blocked whole-bundle dump.
+
+4. **One positive and one negative concrete result**
+
+   Positive: `bundle.export_public()` returned only public fields and
+   `json.dumps(...)` contained neither `master_seed` nor `true_hypothesis`;
+   `bundle.write_private("data/private/CASE-001.json")` created the file and
+   the payload round-tripped through `CaseBundle.model_validate` with
+   `private_truth.master_seed == 20001`.
+
+   Negative: `bundle.model_dump()` raised
+   `TypeError: CaseBundle.model_dump is blocked: a bundle carries private truth ...`;
+   `TypeAdapter(CaseBundle).dump_json(bundle)` raised
+   `PydanticSerializationError: ... CaseBundle.serialization is blocked ...`.
+   All eleven tested non-`data/private` write paths were rejected with
+   `ValueError` before any `data/` directory was created.
+
+5. **Deviations from the blueprint**
+
+   NONE. Only whole-object export/persistence surfaces changed; the public
+   model, the `PublicCase`/`PrivateTruth` split, and P1 code are untouched.
+
+### Finding: whole-bundle export leaked private truth
+
+`CaseBundle` is a private-side pairing object, but inheriting `StrictModel`
+gave callers generic `model_dump`, `model_dump_json`, `TypeAdapter`, pickle,
+and copy operations that emitted `private_truth`. The fix makes the private
+nature explicit: direct overrides raise immediately, and the Pydantic
+`model_serializer` backstop also covers `TypeAdapter`, unbound `BaseModel`
+calls, and bundles nested inside another model. `export_public()` is the only
+public projection, and `write_private()` is the only full-bundle persistence
+path. `_validate_private_write_path` reuses the Windows alias normalisation
+(separators, trailing dots/spaces, NTFS streams, 8.3 short names) and checks
+the resolved target against the resolved `data/private` root, so the check
+cannot be redirected by spelling.
+
+### Known limitations
+
+`CaseBundle` remains a private-side object. Direct attribute access,
+`bundle.private_truth`, `repr()`, and `dict()` still expose its fields in
+memory, just as `PrivateTruth` itself does. That is intentional: the evaluator
+needs the truth, and the interpreter cannot be sandboxed from itself. The
+guarded boundary is whole-object export and persistence (`model_dump`,
+`model_dump_json`, `TypeAdapter`, pickle, copy/deepcopy), plus the
+`data/private` write guard. Private-side objects must not be logged or handed
+to diagnostics code. Symlink/hardlink races during `write_private` are not
+closed by the pre-write path check; no case writer currently calls it.
+
+### Next task
+
+P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
+schemas, without mutating the source recipe.
