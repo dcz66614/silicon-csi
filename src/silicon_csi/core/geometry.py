@@ -136,3 +136,87 @@ def strip(grid: np.ndarray) -> np.ndarray:
     _validate_grid(grid)
     grid[grid == int(Material.RESIST)] = int(Material.AIR)
     return grid
+
+
+def _normalise_materials(
+    materials: Iterable[Material | int | str], field: str, *, allow_si: bool = True
+) -> set[int]:
+    names = list(materials)
+    if not names:
+        raise GeometryError(f"{field} must not be empty")
+    codes: list[int] = []
+    for material in names:
+        try:
+            code = _material_code(material)
+        except GeometryError as exc:
+            raise GeometryError(f"{field}: {exc}") from exc
+        if code == int(Material.AIR):
+            raise GeometryError(f"{field} must not include AIR")
+        if not allow_si and code == int(Material.SI):
+            raise GeometryError(f"{field} must not include SI")
+        codes.append(code)
+    if len(set(codes)) != len(codes):
+        raise GeometryError(f"{field} must not contain duplicates")
+    return set(codes)
+
+
+def etch(
+    grid: np.ndarray,
+    etchable_materials: Iterable[Material | int | str],
+    depth: int,
+    blocked_columns: Iterable[int] = (),
+) -> np.ndarray:
+    """Remove up to ``depth`` target cells downward from each unshielded surface.
+
+    A column whose surface cell is RESIST is shielded and does not etch.
+    ``blocked_columns`` is the particle/blocking hook used by fault overrides.
+    """
+
+    _validate_grid(grid)
+    targets = _normalise_materials(etchable_materials, "etchable_materials")
+    count = _positive_int(depth, "depth")
+    blocked = set()
+    for column in blocked_columns:
+        if isinstance(column, bool) or not isinstance(column, (int, np.integer)):
+            raise GeometryError("blocked columns must be integers")
+        if not 0 <= int(column) < grid.shape[1]:
+            raise GeometryError(f"blocked column {column} is outside the grid width")
+        blocked.add(int(column))
+
+    for x in range(grid.shape[1]):
+        if x in blocked:
+            continue
+        z = surface_z_column(grid[:, x])
+        if z >= grid.shape[0]:
+            continue
+        if grid[z, x] == int(Material.RESIST):
+            continue
+        remaining = count
+        while remaining > 0 and z < grid.shape[0]:
+            cell = int(grid[z, x])
+            if cell == int(Material.RESIST) or cell not in targets:
+                break
+            grid[z, x] = int(Material.AIR)
+            z += 1
+            remaining -= 1
+    return grid
+
+
+def cmp_planar(
+    grid: np.ndarray,
+    stop_z: int,
+    target_materials: Iterable[Material | int | str],
+) -> np.ndarray:
+    """Set removable materials to AIR for all cells with ``z < stop_z``."""
+
+    _validate_grid(grid)
+    if isinstance(stop_z, bool) or not isinstance(stop_z, (int, np.integer)):
+        raise GeometryError("stop_z must be an integer")
+    if not 0 <= int(stop_z) <= grid.shape[0]:
+        raise GeometryError(f"stop_z must be within 0..{grid.shape[0]}")
+    targets = _normalise_materials(target_materials, "target_materials", allow_si=False)
+
+    plane = grid[: int(stop_z), :]
+    for code in targets:
+        plane[plane == code] = int(Material.AIR)
+    return grid

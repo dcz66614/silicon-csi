@@ -6,12 +6,22 @@ import numpy as np
 import pytest
 
 from silicon_csi.cases.schema import (
+    CmpStep,
     CoatStep,
     DepositStep,
+    EtchStep,
     PatternStep,
     StripStep,
 )
-from silicon_csi.core.geometry import GeometryError, coat, deposit, pattern, strip
+from silicon_csi.core.geometry import (
+    GeometryError,
+    cmp_planar,
+    coat,
+    deposit,
+    etch,
+    pattern,
+    strip,
+)
 from silicon_csi.core.materials import Material
 from silicon_csi.core.state import surface_z
 
@@ -197,6 +207,141 @@ class TestStrip:
         assert np.array_equal(grid, original)
 
 
+class TestEtch:
+    @staticmethod
+    def opening_grid() -> np.ndarray:
+        grid = base_grid(height=20, width=10, substrate_z=14)
+        deposit(grid, Material.OXIDE, 4)
+        coat(grid, 2)
+        pattern(grid, [(3, 7)], mask_shift=0)
+        return grid
+
+    def test_etch_removes_target_only_in_open_columns(self) -> None:
+        grid = self.opening_grid()
+        etch(grid, [Material.OXIDE, Material.SI], 4)
+        assert np.all(grid[10:14, 3:7] == Material.AIR)
+        assert np.all(grid[10:14, :3] == Material.OXIDE)
+        assert np.all(grid[10:14, 7:] == Material.OXIDE)
+        assert np.all(grid[14:, 3:7] == Material.SI)
+
+    def test_etch_is_limited_by_depth(self) -> None:
+        grid = self.opening_grid()
+        etch(grid, [Material.OXIDE, Material.SI], 2)
+        assert np.all(grid[10:12, 3:7] == Material.AIR)
+        assert np.all(grid[12:14, 3:7] == Material.OXIDE)
+
+    def test_overetch_continues_into_allowed_lower_material(self) -> None:
+        grid = self.opening_grid()
+        etch(grid, [Material.OXIDE, Material.SI], 6)
+        assert np.all(grid[10:14, 3:7] == Material.AIR)
+        assert np.all(grid[14:16, 3:7] == Material.AIR)
+        assert np.all(grid[16:, 3:7] == Material.SI)
+
+    def test_etch_stops_at_non_target_material(self) -> None:
+        grid = base_grid(height=12, width=4, substrate_z=10)
+        grid[6:8, :] = Material.METAL
+        grid[8:10, :] = Material.OXIDE
+        etch(grid, [Material.METAL], 5)
+        assert np.all(grid[6:8, :] == Material.AIR)
+        assert np.all(grid[8:10, :] == Material.OXIDE)
+
+    def test_etch_stops_at_resist_below_surface(self) -> None:
+        grid = base_grid(height=8, width=2, substrate_z=7)
+        grid[0:2, :] = Material.SI
+        grid[2:4, :] = Material.RESIST
+        grid[4:, :] = Material.SI
+        etch(grid, [Material.SI], 10)
+        assert np.all(grid[0:2, :] == Material.AIR)
+        assert np.all(grid[2:4, :] == Material.RESIST)
+        assert np.all(grid[4:, :] == Material.SI)
+
+    def test_etch_skips_blocked_columns(self) -> None:
+        grid = self.opening_grid()
+        etch(grid, [Material.OXIDE, Material.SI], 4, blocked_columns=[4, 5])
+        assert np.all(grid[10:14, 3:4] == Material.AIR)
+        assert np.all(grid[10:14, 4:6] == Material.OXIDE)
+        assert np.all(grid[10:14, 6:7] == Material.AIR)
+
+    def test_etch_on_air_column_is_noop(self) -> None:
+        grid = np.zeros((5, 3), dtype=np.uint8)
+        original = grid.copy()
+        etch(grid, [Material.OXIDE], 2)
+        assert np.array_equal(grid, original)
+
+    def test_etch_clips_at_bottom_boundary(self) -> None:
+        grid = base_grid(height=6, width=2, substrate_z=0)
+        etch(grid, [Material.SI], 100)
+        assert np.all(grid == Material.AIR)
+
+    @pytest.mark.parametrize("depth", [0, -3, True, 2.5])
+    def test_etch_rejects_invalid_depth(self, depth: object) -> None:
+        with pytest.raises(GeometryError, match="depth"):
+            etch(base_grid(), [Material.SI], depth)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        "materials",
+        [[], [Material.AIR], [Material.SI, Material.SI], ["GOLD"]],
+    )
+    def test_etch_rejects_invalid_materials(self, materials: list[object]) -> None:
+        with pytest.raises(GeometryError, match="etchable_materials"):
+            etch(base_grid(), materials, 1)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("column", [-1, 8, True, 1.5])
+    def test_etch_rejects_invalid_blocked_columns(self, column: object) -> None:
+        with pytest.raises(GeometryError, match="blocked column"):
+            etch(base_grid(width=8), [Material.SI], 1, blocked_columns=[column])  # type: ignore[list-item]
+
+
+class TestCmp:
+    def test_cmp_removes_targets_above_stop_z(self) -> None:
+        grid = base_grid(height=10, width=4, substrate_z=8)
+        grid[2:5, :] = Material.METAL
+        grid[6, :] = Material.METAL
+        cmp_planar(grid, 5, [Material.METAL])
+        assert np.all(grid[2:5, :] == Material.AIR)
+        assert np.all(grid[6, :] == Material.METAL)
+
+    def test_cmp_preserves_non_target_materials(self) -> None:
+        grid = base_grid(height=10, width=4, substrate_z=8)
+        grid[2:5, :] = Material.OXIDE
+        grid[5:7, :] = Material.METAL
+        cmp_planar(grid, 7, [Material.METAL])
+        assert np.all(grid[2:5, :] == Material.OXIDE)
+        assert np.all(grid[5:7, :] == Material.AIR)
+        assert np.all(grid[8:, :] == Material.SI)
+
+    def test_cmp_stop_zero_is_noop(self) -> None:
+        grid = base_grid()
+        grid[2, :] = Material.METAL
+        original = grid.copy()
+        cmp_planar(grid, 0, [Material.METAL])
+        assert np.array_equal(grid, original)
+
+    def test_cmp_at_height_removes_all_targets(self) -> None:
+        grid = base_grid(height=8, width=3, substrate_z=6)
+        grid[0, :] = Material.METAL
+        grid[5, :] = Material.METAL
+        cmp_planar(grid, 8, [Material.METAL])
+        assert not np.any(grid == Material.METAL)
+
+    def test_cmp_never_targets_silicon(self) -> None:
+        with pytest.raises(GeometryError, match="must not include SI"):
+            cmp_planar(base_grid(), 4, [Material.METAL, Material.SI])
+
+    @pytest.mark.parametrize(
+        "materials",
+        [[], [Material.AIR], [Material.METAL, Material.METAL], ["GOLD"]],
+    )
+    def test_cmp_rejects_invalid_targets(self, materials: list[object]) -> None:
+        with pytest.raises(GeometryError, match="target_materials"):
+            cmp_planar(base_grid(), 4, materials)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("stop_z", [-1, 13, True, 2.5])
+    def test_cmp_rejects_invalid_stop_z(self, stop_z: object) -> None:
+        with pytest.raises(GeometryError, match="stop_z"):
+            cmp_planar(base_grid(height=12), stop_z, [Material.METAL])  # type: ignore[arg-type]
+
+
 class TestApplyStep:
     def test_deposit_step_dispatches(self) -> None:
         from silicon_csi.core.steps import apply_step
@@ -230,6 +375,28 @@ class TestApplyStep:
         coat(grid, 1)
         apply_step(grid, StripStep(id="S05", type="STRIP"))
         assert not np.any(grid == Material.RESIST)
+
+    def test_etch_step_dispatches(self) -> None:
+        from silicon_csi.core.steps import apply_step
+
+        grid = base_grid()
+        apply_step(
+            grid,
+            EtchStep(id="S04", type="ETCH", etchable_materials=("SI",), depth=2),
+        )
+        assert np.all(grid[8:10, :] == Material.AIR)
+
+    def test_cmp_step_dispatches(self) -> None:
+        from silicon_csi.core.steps import apply_step
+
+        grid = base_grid()
+        grid[2:5, :] = Material.METAL
+        apply_step(
+            grid,
+            CmpStep(id="S07", type="CMP", stop_z=4, target_materials=("METAL",)),
+        )
+        assert np.all(grid[2:4, :] == Material.AIR)
+        assert np.all(grid[4:5, :] == Material.METAL)
 
     def test_init_is_not_applied_by_dispatch(self) -> None:
         from silicon_csi.cases.schema import InitStep

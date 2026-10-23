@@ -204,3 +204,60 @@ NONE.
 ### Next task
 
 T05: ETCH, CMP, shielding, and boundary/protected-material tests.
+## P1 / T05 / 2026-10-23
+
+### Changed files
+
+- `src/silicon_csi/core/geometry.py`: `etch()` with RESIST shielding, depth
+  limiting, allowed lower-material overetch, and per-column blocking hook;
+  `cmp_planar()` with strict `stop_z` bounds and a hard SI prohibition.
+- `src/silicon_csi/core/steps.py`: ETCH and CMP dispatch, including the
+  non-public `blocked_columns` hook reserved for T08 particle faults.
+- `tests/unit/test_steps.py`: 74 tests total, adding depth, overetch,
+  protection, boundary, blocked-column, and CMP tests.
+
+### Minimal runnable commands
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m ruff format --check .
+```
+
+### Real test result
+
+```text
+244 passed in 0.35s
+All checks passed!
+58 files already formatted
+```
+
+`tests/unit/test_steps.py` alone collects 74 tests.
+
+### Positive and negative evidence
+
+- Positive: with OXIDE `z=10..13`, RESIST `z=8..9`, and opening columns 3..6,
+  `etch([OXIDE, SI], 6)` clears OXIDE and then two SI cells (`z=14..15`) only in
+  the opening; shielded columns keep OXIDE. `cmp_planar(stop_z=5)` removes METAL
+  at `z=2..4` and leaves METAL at `z=6`.
+- Negative: `cmp_planar(..., target_materials=[METAL, SI])` raises
+  `GeometryError("target_materials must not include SI")`; ETCH depth `0` and a
+  `stop_z` of `height+1` are rejected; a column whose surface is RESIST is not
+  etched.
+
+### Deviations from the blueprint
+
+- ETCH clips at the bottom array edge when `depth` exceeds the remaining cells,
+  because 6.3 says "at most `depth` cells". It never indexes past `H`; it does
+  not silently clip horizontally or at the top.
+- The public `etch()` signature has an optional `blocked_columns` argument. T05
+  tests it directly; T08 will use it for `PARTICLE_BLOCK` without creating a
+  second forward model.
+
+### External code used
+
+NONE.
+
+### Next task
+
+T06: the single `simulate()` entry point, per-step snapshots, and digests.
