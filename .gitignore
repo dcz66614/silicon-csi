@@ -31,3 +31,6 @@ data/results/*
 
 # Local logs
 *.log
+
+# Local orchestration artifacts
+.orchestra/
