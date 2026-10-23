@@ -147,3 +147,60 @@ numbers, only that the table is fixed.
 ### Next task
 
 T04: DEPOSIT, COAT, PATTERN, STRIP.
+## P1 / T04 / 2026-10-23
+
+### Changed files
+
+- `src/silicon_csi/core/geometry.py`: `GeometryError`, column-wise `deposit()`,
+  `coat()`, `pattern()`, and `strip()` with atomic preflight validation.
+- `src/silicon_csi/core/steps.py`: typed dispatch from validated step models to
+  the four primitives; INIT remains simulator-owned.
+- `tests/unit/test_steps.py`: 39 tests covering thickness, non-overwrite,
+  RESIST shielding, opening preservation, mask shifts, truncation, and negative
+  inputs.
+
+### Minimal runnable commands
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m ruff format --check .
+```
+
+### Real test result
+
+```text
+209 passed in 0.35s
+All checks passed!
+58 files already formatted
+```
+
+`tests/unit/test_steps.py` alone collects 39 tests.
+
+### Positive and negative evidence
+
+- Positive: on a 12x8 grid with Si from `z=8`, `deposit(OXIDE, 3)` fills exactly
+  `z=5..7` and leaves `z<5` AIR and `z>=8` SI. `pattern([(2,5)])` after a 3-cell
+  coat clears RESIST only in columns 2..4 and leaves columns 0..1 and 5..7
+  intact.
+- Negative: a two-cell deposit on a column with one free AIR cell raises
+  `GeometryError("...exceed the top boundary")` and the preflight leaves the
+  entire grid byte-identical; zero-thickness coat and an out-of-bounds shifted
+  opening are also rejected.
+
+### Deviations from the blueprint
+
+- `PATTERN` scans from each column's first non-AIR cell, then removes the
+  contiguous RESIST run. Scanning literally from `z=0` would stop on the AIR
+  cap and never open the coated recipe; blueprint 6.2 defines the surface as the
+  first non-AIR cell, so this follows that definition.
+- `COAT` rejects any pre-existing RESIST grid-wide, matching 6.3's "only on an
+  initial surface with no other RESIST" wording.
+
+### External code used
+
+NONE.
+
+### Next task
+
+T05: ETCH, CMP, shielding, and boundary/protected-material tests.
