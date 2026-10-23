@@ -261,3 +261,64 @@ NONE.
 ### Next task
 
 T06: the single `simulate()` entry point, per-step snapshots, and digests.
+## P1 / T06 / 2026-10-23
+
+### Changed files
+
+- `src/silicon_csi/core/state.py`: deterministic shape-aware `grid_digest()`
+  and a `Snapshot.digest` captured at construction.
+- `src/silicon_csi/core/simulator.py`: the single `simulate()` entry point,
+  `SimulationResult`, immutable per-step snapshots, and `StepOverride` (the
+  future fault-injection boundary).
+- `tests/unit/test_seed_replay.py`: 24 tests for snapshot counts, history
+  isolation, digest repeatability, override immutability, and config checks.
+
+### Minimal runnable commands
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m ruff format --check .
+```
+
+### Real test result
+
+```text
+268 passed in 0.45s
+All checks passed!
+58 files already formatted
+```
+
+`tests/unit/test_seed_replay.py` alone collects 24 tests.
+
+### Positive and negative evidence
+
+- Positive: two independent `simulate()` calls on the same 8-step recipe
+  produce identical 9-snapshot digest tuples and identical final grids.
+  `snapshots[0]` is the initial world, `snapshots[1]` is after INIT, and
+  `snapshots[8]` is after S07.
+- Negative: `simulate(recipe, config=SimulationConfig(width=64))` raises
+  `ValueError("config must equal recipe.simulation...")`; writing to
+  `result.final_grid` raises `ValueError: assignment destination is read-only`;
+  an override key for an absent step is rejected before any grid mutation.
+
+### Deviations from the blueprint
+
+- Digests are `sha256:` hashes of `"{height}x{width}:" + C-order uint8 bytes`.
+  The blueprint requires repeatability but does not lock a byte layout; the
+  shape prefix prevents collisions between reshaped grids with equal byte
+  strings.
+- `simulate()` accepts `config=None` and additionally requires an explicit
+  config to equal `recipe.simulation`. This avoids a split-brain world where
+  PATTERN bounds were validated against a different width.
+- `StepOverride.blocked_columns` is introduced in P1 to keep T08's particle
+  fault inside `simulate()` instead of adding a second forward path.
+
+### External code used
+
+NONE.
+
+### Next task
+
+T07: `recipes/via_basic_v1.json`, golden geometry assertions, and PNG/timeline
+export.

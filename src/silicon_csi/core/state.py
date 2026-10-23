@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -24,6 +25,16 @@ def validate_world_grid(grid: np.ndarray) -> None:
     if not isinstance(grid, np.ndarray):
         raise ValueError("grid must be a numpy.ndarray")
     validate_material_codes(grid)
+
+
+def grid_digest(grid: np.ndarray) -> str:
+    """Return a deterministic ``sha256:`` digest including shape and material bytes."""
+
+    validate_world_grid(grid)
+    height, width = grid.shape
+    header = f"{height}x{width}:".encode("ascii")
+    payload = header + np.ascontiguousarray(grid, dtype=np.uint8).tobytes(order="C")
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
 
 
 @dataclass
@@ -69,12 +80,14 @@ class Snapshot:
     grid: np.ndarray = field(repr=False)
     step_index: int
     step_id: str | None = None
+    digest: str = field(init=False)
 
     def __post_init__(self) -> None:
         copied = np.array(self.grid, dtype=np.uint8, copy=True)
         validate_world_grid(copied)
         copied.setflags(write=False)
         object.__setattr__(self, "grid", copied)
+        object.__setattr__(self, "digest", grid_digest(copied))
         if (
             isinstance(self.step_index, bool)
             or not isinstance(self.step_index, (int, np.integer))
