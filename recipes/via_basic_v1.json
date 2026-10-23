@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0",
+  "recipe_id": "via_basic_v1",
+  "simulation": {"width": 128, "height": 96, "substrate_start_z": 64, "seed": 42},
+  "steps": [
+    {"id": "S00", "type": "INIT", "substrate_z": 64},
+    {"id": "S01", "type": "DEPOSIT", "material": "OXIDE", "thickness": 12},
+    {"id": "S02", "type": "COAT", "thickness": 3},
+    {"id": "S03", "type": "PATTERN", "open_intervals": [[48, 80]], "mask_shift": 0},
+    {"id": "S04", "type": "ETCH", "etchable_materials": ["OXIDE", "SI"], "depth": 12},
+    {"id": "S05", "type": "STRIP"},
+    {"id": "S06", "type": "DEPOSIT", "material": "METAL", "thickness": 14},
+    {"id": "S07", "type": "CMP", "stop_z": 52, "target_materials": ["METAL"]}
+  ]
+}

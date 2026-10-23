@@ -12,9 +12,11 @@ replay. Every image produced by this project is synthetic.
 
 ## Status
 
-P0 only. The repository skeleton and strict P0 data schemas are implemented.
-The process engine, case generator, diagnostics, UI, and benchmark are planned
-for later tasks in the engineering blueprint.
+P1 process kernel. The repository skeleton, strict schemas, material/state
+model, seven deterministic process steps, the single `simulate()` entry point,
+immutable snapshots/digests, `recipes/via_basic_v1.json`, and PNG/timeline
+export are implemented. Case generation, diagnostics, the CLI, and the full UI
+are planned for later tasks in the engineering blueprint.
 
 ## Requirements
 

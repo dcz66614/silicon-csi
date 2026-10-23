@@ -67,6 +67,7 @@ class SimulationResult:
     recipe_id: str
     config: SimulationConfig
     snapshots: tuple[Snapshot, ...] = field(repr=False)
+    step_types: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.snapshots:
@@ -75,6 +76,8 @@ class SimulationResult:
         for index, snapshot in enumerate(self.snapshots):
             if snapshot.step_index != expected + index:
                 raise ValueError("snapshot step indexes must be consecutive from zero")
+        if self.step_types and len(self.step_types) != len(self.snapshots) - 1:
+            raise ValueError("step_types must match the number of executed steps")
 
     @property
     def initial_snapshot(self) -> Snapshot:
@@ -154,6 +157,7 @@ def simulate(
     replacements = _normalise_overrides(recipe, overrides)
     working = create_initial_grid(effective_config)
     snapshots: list[Snapshot] = [Snapshot(grid=working, step_index=0, step_id=None)]
+    step_types: list[str] = []
 
     for step_index, recipe_step in enumerate(recipe.steps, start=1):
         replacement = replacements.get(recipe_step.id)
@@ -168,11 +172,13 @@ def simulate(
             apply_step(working, step, blocked_columns=blocked)
 
         snapshots.append(Snapshot(grid=working, step_index=step_index, step_id=step.id))
+        step_types.append(step.type)
 
     return SimulationResult(
         recipe_id=recipe.recipe_id,
         config=effective_config,
         snapshots=tuple(snapshots),
+        step_types=tuple(step_types),
     )
 
 

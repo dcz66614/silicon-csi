@@ -322,3 +322,70 @@ NONE.
 
 T07: `recipes/via_basic_v1.json`, golden geometry assertions, and PNG/timeline
 export.
+## P1 / T07 / 2026-10-23
+
+### Changed files
+
+- `recipes/via_basic_v1.json`: the blueprint 6.5 golden eight-step recipe.
+- `src/silicon_csi/reporting/plots.py`: fixed-palette, fixed-scale grid
+  rendering, the mandatory watermark, and timeline contact sheets.
+- `src/silicon_csi/reporting/exporter.py`: final PNG, timeline PNG, JSON
+  timeline, and non-overwrite version suffixes.
+- `tests/integration/test_golden_recipe.py`: 17 golden geometry, digest, PNG,
+  timeline, and negative-rendering tests.
+- `assets/demo_images/via_basic_v1_final.png` and
+  `via_basic_v1_timeline.png`: the first real exported artifacts.
+- `README.md`, `app.py`, `docs/ARCHITECTURE.md`, `docs/API_CONTRACTS.md`,
+  `docs/MODEL_ASSUMPTIONS.md`: status/API/assumption updates for P1.
+
+### Minimal runnable commands
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m ruff format --check .
+.\.venv\Scripts\python.exe -c "from silicon_csi.cases.recipes import load_recipe; from silicon_csi.core.simulator import simulate; from silicon_csi.reporting.exporter import export_simulation; r=load_recipe('recipes/via_basic_v1.json'); m=export_simulation(simulate(r), 'data/results/golden'); print(m.final_png, m.timeline_png, m.timeline_json)"
+```
+
+### Real test result
+
+```text
+285 passed in 0.86s
+All checks passed!
+58 files already formatted
+```
+
+`tests/integration/test_golden_recipe.py` alone collects 17 tests.
+
+### Positive and negative evidence
+
+- Positive: the real gate command printed `snapshots 9`,
+  `digest_equal True`,
+  `digest sha256:8bedffb65e6d2bab45bfabc809bf54f020b44117f2c0ac89a2dbcfe59afa37f0`,
+  `shape_dtype (96, 128) uint8`,
+  `metal_bounds [52, 48] [63, 79] metal_cells 384`, `si_intact True`,
+  `no_resist True`, and counts
+  `AIR=6656, SI=4096, OXIDE=1152, METAL=384, RESIST=0`.
+- Export artifacts: `final.png` 4,911 bytes, `timeline.png` 15,555 bytes,
+  `timeline.json` 2,248 bytes, all under `data/results/golden/`; the two PNGs
+  were copied to `assets/demo_images/`. SHA-256 of `final.png` is
+  `63CBB1F47B5A411BA905EB2754054E15D6F0107FDE141B8458EBE067870A5172`.
+- Negative: rendering a grid containing material code `5` raises
+  `ValueError: grid contains invalid material codes: [5]`; exporting twice
+  without overwrite writes `final-v2.png`, `timeline-v2.png`, and
+  `timeline-v2.json` instead of overwriting.
+
+### Deviations from the blueprint
+
+NONE. The extra `timeline.json` is a manifest for the exported timeline; it
+contains only public recipe/config/snapshot metadata, never fault truth.
+
+### External code used
+
+NONE. Rendering uses the already-declared Pillow dependency; no external code
+was copied.
+
+### Next task
+
+P1 Gate review, then P2 / T08: four `FaultSpec` overrides that reuse
+`simulate()` and leave the source recipe unchanged.
