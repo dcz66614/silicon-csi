@@ -493,6 +493,7 @@ configuration, while blueprint 9.2 public cases do not.
 
 P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
 schemas, without mutating the source recipe.
+
 ## P0 fix2 / public-model subclass sealing / 2026-10-23
 
 ### Scope
