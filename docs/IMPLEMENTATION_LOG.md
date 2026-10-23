@@ -93,3 +93,57 @@ NONE.
 
 T03: material enum, grid state, initial state, snapshot deep copies, and colour
 legend. Depends on T02 schemas.
+## P1 / T03 / 2026-10-23
+
+### Changed files
+
+- `src/silicon_csi/core/materials.py`: locked `Material` codes, name/code
+  conversion, fixed RGB palette, colour legend, and material-code validation.
+- `src/silicon_csi/core/state.py`: `WorldState`, `Snapshot`, initial AIR/SI
+  construction, grid validation, and blueprint 6.2 `surface_z` helpers.
+- `tests/unit/test_materials.py`: 40 small tests for codes, palette, initial
+  state, snapshot independence, read-only history, and surface scanning.
+
+### Minimal runnable commands
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m ruff format --check .
+```
+
+### Real test result
+
+```text
+170 passed in 0.36s
+All checks passed!
+58 files already formatted
+```
+
+`tests/unit/test_materials.py` alone collects 40 tests.
+
+### Positive and negative evidence
+
+- Positive: `create_initial_grid(SimulationConfig())` yields `(96, 128)` uint8
+  with AIR for `z<64` and SI for `z>=64`; `surface_z` returns `[2, 1, 3]` for a
+  hand-built three-column grid.
+- Negative: code `5` raises `ValueError: grid contains invalid material codes:
+  [5]`; writing to `Snapshot.grid` raises `ValueError: assignment destination
+  is read-only`; a boolean `step_index` is rejected.
+
+### Deviations from the blueprint
+
+- The blueprint table calls the state object `GridState` in T03 but section 5.2
+  and the locked tree call it `WorldState`; `WorldState` is used and `Snapshot`
+  is separate. No engine semantics changed.
+- `WorldState` is a mutable working buffer with a `frozen` `Snapshot` boundary,
+  matching blueprint 5.2 ("mutable for efficiency, cached snapshots deep-copied").
+
+### External code used
+
+NONE. Palette values are project-local choices; the blueprint does not lock RGB
+numbers, only that the table is fixed.
+
+### Next task
+
+T04: DEPOSIT, COAT, PATTERN, STRIP.
