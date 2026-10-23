@@ -11,7 +11,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
@@ -27,6 +27,7 @@ from silicon_csi.config import (
     PublicSimulationConfig,
     SimulationConfig,
     StrictModel,
+    seal_public_input,
 )
 
 SCHEMA_VERSION = "1.0"
@@ -60,7 +61,13 @@ def _validate_relative_path(value: str) -> str:
         raise ValueError("path must be non-empty without surrounding whitespace")
     windows_path = PureWindowsPath(value)
     posix_path = PurePosixPath(value)
-    if windows_path.drive or windows_path.is_absolute() or posix_path.is_absolute():
+    if (
+        windows_path.drive
+        or windows_path.root
+        or windows_path.is_absolute()
+        or posix_path.is_absolute()
+        or value.startswith(("/", "\\"))
+    ):
         raise ValueError("path must be relative to the project root")
     if ".." in windows_path.parts or ".." in posix_path.parts:
         raise ValueError("path must not contain '..'")
@@ -377,6 +384,16 @@ class PublicCase(PublicModel):
             raise ValueError("allowed_probes must be unique")
         return value
 
+    @field_validator("simulation", mode="before")
+    @classmethod
+    def _seal_simulation(cls, value: Any) -> Any:
+        return seal_public_input(PublicSimulationConfig, value)
+
+    @field_validator("observation_profile", mode="before")
+    @classmethod
+    def _seal_observation_profile(cls, value: Any) -> Any:
+        return seal_public_input(ObservationProfile, value)
+
     @model_validator(mode="after")
     def _validate_probe_bounds(self) -> PublicCase:
         for x in self.observation_profile.public_height_probe_x:
@@ -407,6 +424,11 @@ class CaseBundle(StrictModel):
     schema_version: SchemaVersion = SCHEMA_VERSION
     public_case: PublicCase
     private_truth: PrivateTruth
+
+    @field_validator("public_case", mode="before")
+    @classmethod
+    def _seal_public_case(cls, value: Any) -> Any:
+        return seal_public_input(PublicCase, value)
 
     @model_validator(mode="after")
     def _validate_same_case(self) -> CaseBundle:

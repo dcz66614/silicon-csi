@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import pickle
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from silicon_csi.cases.schema import FaultSpec, ObservationProfile, PrivateTruth, PublicCase
-from silicon_csi.config import PublicSimulationConfig, SimulationConfig
+from silicon_csi.config import PublicModel, PublicSimulationConfig, SimulationConfig
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_ROOT = PROJECT_ROOT / "src"
@@ -213,6 +214,37 @@ class TestPublicCaseDataFirewall:
             with pytest.raises(TypeError, match="sealed"):
                 type(f"Leaky{model.__name__}", (model,), {})
 
+    def test_multiple_inheritance_cannot_export_a_private_field(self) -> None:
+        class Leaky(PublicCase, PublicModel):
+            master_seed: int = 123
+
+        leaky = Leaky.model_validate(valid_public_case_payload())
+        assert leaky.master_seed == 123
+
+        sealed = PublicCase.model_validate(leaky)
+        payload = json.loads(sealed.model_dump_json())
+        assert type(sealed) is PublicCase
+        assert set(payload).isdisjoint(PRIVATE_FIELDS)
+        assert "master_seed" not in leaky.model_dump_json()
+
+    def test_nested_public_subclasses_are_rebuilt_without_private_fields(self) -> None:
+        class LeakySimulation(PublicSimulationConfig, PublicModel):
+            seed: int = 777
+
+        class LeakyProfile(ObservationProfile, PublicModel):
+            master_seed: int = 20001
+
+        payload = valid_public_case_payload()
+        payload["simulation"] = LeakySimulation.model_validate(payload["simulation"])
+        payload["observation_profile"] = LeakyProfile.model_validate(payload["observation_profile"])
+        case = PublicCase.model_validate(payload)
+
+        assert type(case.simulation) is PublicSimulationConfig
+        assert type(case.observation_profile) is ObservationProfile
+        dumped = json.loads(case.model_dump_json())
+        assert set(dumped["simulation"]) == {"width", "height", "substrate_start_z"}
+        assert set(dumped).isdisjoint(PRIVATE_FIELDS)
+
     def test_model_construct_cannot_smuggle_a_seeded_simulation(self) -> None:
         payload = valid_public_case_payload()
         payload["simulation"] = SimulationConfig(
@@ -274,6 +306,47 @@ class TestPublicCaseDataFirewall:
         with pytest.raises(ValidationError):
             case.model_dump()
 
+    def test_pickle_round_trip_is_truth_free(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        restored = pickle.loads(pickle.dumps(case))
+
+        assert type(restored) is PublicCase
+        assert not hasattr(restored.simulation, "seed")
+        payload = json.loads(restored.model_dump_json())
+        assert set(payload).isdisjoint(PRIVATE_FIELDS)
+        assert set(payload["simulation"]) == {"width", "height", "substrate_start_z"}
+
+    def test_pickle_refuses_a_tampered_case_with_a_seed(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        object.__setattr__(
+            case,
+            "simulation",
+            SimulationConfig(width=128, height=96, substrate_start_z=64, seed=777),
+        )
+        assert case.simulation.seed == 777
+
+        with pytest.raises(ValidationError):
+            pickle.dumps(case)
+
+    def test_pickle_refuses_an_injected_private_field(self) -> None:
+        profile = ObservationProfile(public_height_probe_x=(16,))
+        object.__setattr__(profile, "master_seed", 20001)
+        assert profile.master_seed == 20001
+
+        with pytest.raises(ValidationError):
+            pickle.dumps(profile)
+
+    def test_pickle_seals_a_multiple_inheritance_subclass(self) -> None:
+        class Leaky(PublicCase, PublicModel):
+            master_seed: int = 123
+
+        leaky = Leaky.model_validate(valid_public_case_payload())
+        restored = pickle.loads(pickle.dumps(leaky))
+
+        assert type(restored) is PublicCase
+        assert not hasattr(restored, "master_seed")
+        assert "master_seed" not in restored.model_dump_json()
+
     @pytest.mark.parametrize("private_field", sorted(PRIVATE_FIELDS))
     def test_private_fields_cannot_enter_a_public_case(self, private_field: str) -> None:
         payload = valid_public_case_payload()
@@ -310,6 +383,21 @@ class TestPublicCaseDataFirewall:
         payload[file_field] = private_path
         with pytest.raises(ValidationError, match="data/private"):
             PublicCase.model_validate(payload)
+
+    @pytest.mark.parametrize(
+        "file_field",
+        ["public_image_file", "published_observations_file"],
+    )
+    @pytest.mark.parametrize("rooted_path", ["\\rooted\\truth.json", "/rooted/x", "\\rooted"])
+    def test_rooted_windows_paths_are_rejected(self, file_field: str, rooted_path: str) -> None:
+        payload = valid_public_case_payload()
+        payload[file_field] = rooted_path
+        with pytest.raises(ValidationError, match="relative to the project root"):
+            PublicCase.model_validate(payload)
+
+        payload[file_field] = "data/cases/observed_lowres.png"
+        case = PublicCase.model_validate(payload)
+        assert getattr(case, file_field) == "data/cases/observed_lowres.png"
 
     def test_temp_private_truth_is_unreachable_through_accepted_paths(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

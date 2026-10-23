@@ -814,3 +814,113 @@ validators.
 
 P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
 schemas, without mutating the source recipe.
+
+## P0 fix5 / REVIEW_P0fix4 findings 1-3 / 2026-10-23
+
+### Scope
+
+This pass responds only to the P0fix4 review: multiple-inheritance public
+models, pickle export re-validation, and Windows drive-relative rooted paths.
+It does not change the blueprint 9.1, 9.2, 11.2, 12.3, or 13.4 public contract.
+
+### Changed files
+
+- `src/silicon_csi/config.py`: `PublicModel` now distinguishes the sealed
+  declaration from the runtime subclass, rebuilds declared fields on
+  validation and dumping, and pickles through validation.
+- `src/silicon_csi/cases/schema.py`: public path validation rejects any
+  non-empty Windows root or drive and any leading `/` or `\`; nested public
+  fields rebuild their declared class.
+- `tests/unit/test_schema.py`: regression tests for all three findings.
+- `tests/integration/test_truth_firewall.py`: the same firewall-level
+  regressions.
+- `docs/IMPLEMENTATION_LOG.md`: this entry.
+
+### Finding 1: multiple inheritance defeated the public-model seal
+
+`class Leaky(PublicCase, PublicModel)` could add `master_seed` because the seal
+only checked that `PublicModel` appeared in the bases. `PublicModel` now finds
+the direct declaration in the MRO, converts any public-model input to that
+declaration's declared fields before validation, and dumps or pickles an exact
+declaration instance. `PublicCase.model_validate(leaky)` therefore returns a
+real `PublicCase` with no subclass fields, and even `leaky.model_dump_json()`
+emits only the declared public fields. `PublicCase.simulation`,
+`PublicCase.observation_profile`, and `CaseBundle.public_case` use the same
+conversion for nested public fields, so `PublicSimulationConfig` and
+`ObservationProfile` cannot carry subclass-only fields either.
+
+### Finding 2: pickle bypassed export re-validation
+
+Pydantic serialized `__dict__` directly, so a case tampered with
+`object.__setattr__(case, "simulation", SimulationConfig(seed=777))` could be
+pickled and unpickled with the seed intact. `PublicModel.__reduce__` now builds
+a sealed copy through the same validation as `model_dump`, then restores an
+exact declaration instance from the validated public fields. A tampered case,
+or a model with an injected private attribute, raises `ValidationError` from
+`pickle.dumps`; a normal case round-trips as an exact `PublicCase` with no seed.
+
+### Finding 3: Windows drive-relative rooted paths were accepted
+
+`PureWindowsPath("\\rooted\\truth.json").is_absolute()` is false and its drive
+is empty, so the previous check let it through. `_validate_relative_path` now
+also rejects any non-empty `PureWindowsPath.root` or `.drive` and any value
+starting with `/` or `\`. Project-relative paths such as
+`data/cases/observed_lowres.png` still validate.
+
+### Known limitations
+
+In-memory tampering (`object.__setattr__`, direct `__dict__` writes,
+`model_construct` and similar) can still change a live object's attributes.
+That is accepted: the interpreter cannot be sandboxed from itself. Every
+serialization/export/persistence path (`model_dump`, `model_dump_json`,
+`pickle`, and case writers) re-validates first and refuses a seeded simulation
+or private truth field. The tests that prove this are:
+
+- `tests/unit/test_schema.py`
+  - `TestPublicModelSealing::test_multiple_inheritance_cannot_export_a_private_field`
+  - `TestPublicModelSealing::test_nested_public_simulation_subclass_is_rebuilt`
+  - `TestPublicModelSealing::test_nested_observation_profile_subclass_is_rebuilt`
+  - `TestPublicModelSealing::test_pickle_round_trip_keeps_a_public_case_seed_free`
+  - `TestPublicModelSealing::test_pickle_refuses_a_tampered_case_with_a_seed`
+  - `TestPublicModelSealing::test_pickle_refuses_an_injected_private_field`
+  - `TestPublicModelSealing::test_pickle_seals_a_multiple_inheritance_subclass`
+  - `TestPublicCase::test_unsafe_paths_rejected` (rooted path cases)
+  - `TestPublicCase::test_rooted_windows_path_rejected_but_project_relative_path_accepted`
+- `tests/integration/test_truth_firewall.py`
+  - `TestPublicCaseDataFirewall::test_multiple_inheritance_cannot_export_a_private_field`
+  - `TestPublicCaseDataFirewall::test_nested_public_subclasses_are_rebuilt_without_private_fields`
+  - `TestPublicCaseDataFirewall::test_pickle_round_trip_is_truth_free`
+  - `TestPublicCaseDataFirewall::test_pickle_refuses_a_tampered_case_with_a_seed`
+  - `TestPublicCaseDataFirewall::test_pickle_refuses_an_injected_private_field`
+  - `TestPublicCaseDataFirewall::test_pickle_seals_a_multiple_inheritance_subclass`
+  - `TestPublicCaseDataFirewall::test_rooted_windows_paths_are_rejected`
+
+### Final verification
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 497 passed in 1.18s
+
+.\.venv\Scripts\ruff.exe check .
+# All checks passed!
+
+.\.venv\Scripts\ruff.exe format --check .
+# 58 files already formatted
+```
+
+Targeted run:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/unit/test_schema.py tests/integration/test_truth_firewall.py -q
+# 296 passed in 0.49s
+```
+
+### Deviations from the blueprint
+
+NONE. The public field set and the public/private separation are unchanged;
+only subclass, pickle, and rooted-path escape routes now re-enter validation.
+
+### Next task
+
+P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
+schemas, without mutating the source recipe.

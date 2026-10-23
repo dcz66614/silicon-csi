@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pickle
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
@@ -20,7 +21,7 @@ from silicon_csi.cases.schema import (
     Recipe,
     Step,
 )
-from silicon_csi.config import PublicSimulationConfig, SimulationConfig
+from silicon_csi.config import PublicModel, PublicSimulationConfig, SimulationConfig
 
 STEP_ADAPTER = TypeAdapter(Step)
 VALID_HASH = "sha256:" + "a" * 64
@@ -177,6 +178,82 @@ class TestPublicModelSealing:
     def test_public_models_reject_private_subclasses(self, public_model: type) -> None:
         with pytest.raises(TypeError, match="sealed"):
             type(f"Leaky{public_model.__name__}", (public_model,), {})
+
+    def test_multiple_inheritance_cannot_export_a_private_field(self) -> None:
+        class Leaky(PublicCase, PublicModel):
+            master_seed: int = 123
+
+        leaky = Leaky.model_validate(valid_public_case_payload())
+        assert leaky.master_seed == 123
+
+        sealed = PublicCase.model_validate(leaky)
+        assert type(sealed) is PublicCase
+        assert not hasattr(sealed, "master_seed")
+        assert "master_seed" not in json.loads(sealed.model_dump_json())
+        assert "master_seed" not in json.loads(leaky.model_dump_json())
+
+    def test_nested_public_simulation_subclass_is_rebuilt(self) -> None:
+        class LeakySimulation(PublicSimulationConfig, PublicModel):
+            seed: int = 777
+
+        payload = valid_public_case_payload()
+        payload["simulation"] = LeakySimulation.model_validate(payload["simulation"])
+        case = PublicCase.model_validate(payload)
+
+        assert type(case.simulation) is PublicSimulationConfig
+        assert not hasattr(case.simulation, "seed")
+        assert "seed" not in json.loads(case.model_dump_json())["simulation"]
+
+    def test_nested_observation_profile_subclass_is_rebuilt(self) -> None:
+        class LeakyProfile(ObservationProfile, PublicModel):
+            master_seed: int = 20001
+
+        payload = valid_public_case_payload()
+        payload["observation_profile"] = LeakyProfile.model_validate(payload["observation_profile"])
+        case = PublicCase.model_validate(payload)
+
+        assert type(case.observation_profile) is ObservationProfile
+        assert not hasattr(case.observation_profile, "master_seed")
+        assert "master_seed" not in json.loads(case.model_dump_json())
+
+    def test_pickle_round_trip_keeps_a_public_case_seed_free(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        restored = pickle.loads(pickle.dumps(case))
+
+        assert type(restored) is PublicCase
+        assert not hasattr(restored.simulation, "seed")
+        assert json.loads(restored.model_dump_json()) == json.loads(case.model_dump_json())
+
+    def test_pickle_refuses_a_tampered_case_with_a_seed(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        object.__setattr__(
+            case,
+            "simulation",
+            SimulationConfig(width=128, height=96, substrate_start_z=64, seed=777),
+        )
+        assert case.simulation.seed == 777
+
+        with pytest.raises(ValidationError):
+            pickle.dumps(case)
+
+    def test_pickle_refuses_an_injected_private_field(self) -> None:
+        profile = ObservationProfile(public_height_probe_x=(16,))
+        object.__setattr__(profile, "master_seed", 20001)
+        assert profile.master_seed == 20001
+
+        with pytest.raises(ValidationError):
+            pickle.dumps(profile)
+
+    def test_pickle_seals_a_multiple_inheritance_subclass(self) -> None:
+        class Leaky(PublicCase, PublicModel):
+            master_seed: int = 123
+
+        leaky = Leaky.model_validate(valid_public_case_payload())
+        restored = pickle.loads(pickle.dumps(leaky))
+
+        assert type(restored) is PublicCase
+        assert not hasattr(restored, "master_seed")
+        assert "master_seed" not in restored.model_dump_json()
 
 
 class TestPublicModelBypasses:
@@ -719,13 +796,30 @@ class TestPublicCase:
     )
     @pytest.mark.parametrize(
         "bad_path",
-        ["C:/outside/observed.png", "/outside/observed.png", "../observed.png"],
+        [
+            "C:/outside/observed.png",
+            "/outside/observed.png",
+            "../observed.png",
+            "\\rooted\\truth.json",
+            "/rooted/x",
+            "\\rooted",
+        ],
     )
     def test_unsafe_paths_rejected(self, file_field: str, bad_path: str) -> None:
         payload = valid_public_case_payload()
         payload[file_field] = bad_path
         with pytest.raises(ValidationError):
             PublicCase.model_validate(payload)
+
+    def test_rooted_windows_path_rejected_but_project_relative_path_accepted(self) -> None:
+        payload = valid_public_case_payload()
+        payload["public_image_file"] = "\\rooted\\truth.json"
+        with pytest.raises(ValidationError, match="relative to the project root"):
+            PublicCase.model_validate(payload)
+
+        payload["public_image_file"] = "data/cases/observed_lowres.png"
+        case = PublicCase.model_validate(payload)
+        assert case.public_image_file == "data/cases/observed_lowres.png"
 
     @pytest.mark.parametrize(
         "file_field",

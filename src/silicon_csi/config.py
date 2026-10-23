@@ -77,7 +77,16 @@ class PublicModel(StrictModel):
     a seed) while the object still looks public. Sealing public models removes
     that path entirely: only direct subclasses of ``PublicModel`` can be
     declared, and no public model can be extended.
+
+    Multiple inheritance can still mention ``PublicModel`` explicitly (for
+    example ``class Leaky(PublicCase, PublicModel)``), which would add fields to
+    the subclass. Validation, dumping, and pickling therefore never trust the
+    runtime type: they always identify the sealed declaration, rebuild an exact
+    instance of it from its declared fields, and reject any value that does not
+    validate against that declaration. Extra subclass fields are never emitted.
     """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
@@ -87,17 +96,104 @@ class PublicModel(StrictModel):
                 "travel inside a public type"
             )
 
-    def model_dump(self, *args: Any, **kwargs: Any) -> Any:
-        """Validate current state before exporting it as a dictionary."""
+    @classmethod
+    def _sealed_class(cls) -> type["PublicModel"]:
+        """Return the direct ``PublicModel`` subclass that declares ``cls``."""
 
-        type(self).model_validate(dict(self.__dict__))
-        return super().model_dump(*args, **kwargs)
+        for base in cls.__mro__:
+            if base is not PublicModel and base.__bases__ == (PublicModel,):
+                return base
+        return cls
+
+    def _declared_values(self) -> dict[str, Any]:
+        """Return only the sealed declaration's fields from current state.
+
+        A multiple-inheritance subclass may carry additional attributes. They
+        are deliberately dropped here so that no declaration can smuggle a
+        private field into an export. For an exact sealed instance every key is
+        kept, so an injected extra ``__dict__`` entry still fails validation.
+        """
+
+        sealed_cls = type(self)._sealed_class()
+        if type(self) is sealed_cls:
+            return dict(self.__dict__)
+        return {
+            name: self.__dict__[name] for name in sealed_cls.model_fields if name in self.__dict__
+        }
+
+    def _sealed_copy(self) -> "PublicModel":
+        """Re-validate current state into an exact instance of the declaration."""
+
+        sealed_cls = type(self)._sealed_class()
+        return sealed_cls.model_validate(self._declared_values())
+
+    @classmethod
+    def _sealed_input(cls, value: Any) -> Any:
+        """Rebuild a public model input from the declared field set only.
+
+        Validation normally keeps an instance whose runtime type is a subclass
+        of the annotated model. Converting such an instance to a mapping of the
+        declared fields makes Pydantic construct the exact declared class, so
+        ``PublicCase.model_validate(leaky)`` cannot retain ``leaky`` or any
+        field the subclass added.
+        """
+
+        return seal_public_input(cls, value)
+
+    @classmethod
+    def model_validate(
+        cls,
+        obj: Any,
+        *,
+        strict: bool | None = None,
+        extra: Any | None = None,
+        from_attributes: bool | None = None,
+        context: Any | None = None,
+        by_alias: bool | None = None,
+        by_name: bool | None = None,
+    ) -> Self:
+        """Validate into the exact declared class, never a subclass instance.
+
+        Pydantic's core keeps a subclass instance for an annotated base type
+        before Python-level model validators run. Converting here guarantees
+        that ``PublicCase.model_validate(leaky)`` rebuilds a ``PublicCase`` from
+        the declared fields only.
+        """
+
+        obj = cls._sealed_input(obj)
+        return super().model_validate(
+            obj,
+            strict=strict,
+            extra=extra,
+            from_attributes=from_attributes,
+            context=context,
+            by_alias=by_alias,
+            by_name=by_name,
+        )
+
+    def model_dump(self, *args: Any, **kwargs: Any) -> Any:
+        """Validate current state and export only the declared public fields."""
+
+        return BaseModel.model_dump(self._sealed_copy(), *args, **kwargs)
 
     def model_dump_json(self, *args: Any, **kwargs: Any) -> str:
-        """Validate current state before exporting it as JSON."""
+        """Validate current state and export only the declared public fields."""
 
-        type(self).model_validate(dict(self.__dict__))
-        return super().model_dump_json(*args, **kwargs)
+        return BaseModel.model_dump_json(self._sealed_copy(), *args, **kwargs)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Pickle through validation, never through raw instance state.
+
+        ``pickle`` normally serializes ``__dict__`` directly, which would carry
+        a seeded simulation or a private field injected with
+        ``object.__setattr__``. Routing through ``_sealed_copy`` applies the
+        same re-validation as ``model_dump`` and restores an exact sealed
+        instance on load. The in-memory object may still be tampered with; the
+        serialization boundary is what refuses it.
+        """
+
+        sealed = self._sealed_copy()
+        return (_restore_public_model, (type(sealed), sealed.model_dump(mode="python")))
 
     @model_serializer(mode="wrap")
     def _revalidate_before_serialization(self, handler: SerializerFunctionWrapHandler) -> Any:
@@ -111,8 +207,26 @@ class PublicModel(StrictModel):
         nested serializer.
         """
 
-        type(self).model_validate(dict(self.__dict__))
-        return handler(self)
+        return handler(self._sealed_copy())
+
+
+def _restore_public_model(model_type: type[BaseModel], values: dict[str, Any]) -> BaseModel:
+    """Rebuild a sealed public model during unpickling through validation."""
+
+    return model_type.model_validate(values)
+
+
+def seal_public_input(model_type: type[PublicModel], value: Any) -> Any:
+    """Convert a public-model instance into its declared fields.
+
+    Nested public fields use this in ``mode="before"`` field validators so a
+    subclass instance is rebuilt as the exact declared class instead of being
+    kept with extra subclass fields.
+    """
+
+    if isinstance(value, PublicModel) and isinstance(value, model_type):
+        return {name: getattr(value, name) for name in model_type.model_fields}
+    return value
 
 
 def _validate_substrate_start(height: int, substrate_start_z: int) -> None:
