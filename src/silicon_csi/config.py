@@ -1,12 +1,38 @@
 """Shared configuration objects and strict model defaults."""
 
+from collections.abc import Mapping
+from typing import Any, Self
+
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 
 class StrictModel(BaseModel):
-    """Base model that rejects unknown fields and prevents mutation."""
+    """Base model that rejects unknown fields and prevents mutation.
+
+    ``model_construct`` and ``model_copy(update=...)`` normally bypass
+    validators. Both helpers are overridden here so that every model, including
+    the sealed public models, is built only through full validation. Otherwise
+    a caller could put a private object (for example a seeded
+    ``SimulationConfig``) into a public field, or replace an immutable mapping
+    with a mutable ``dict``, after the object had already been validated.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+    @classmethod
+    def model_construct(cls, _fields_set: set[str] | None = None, **values: Any) -> Self:
+        """Validate ``values`` instead of bypassing field and model validators."""
+
+        return cls.model_validate(values)
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
+        """Copy the model, re-validating any updated values."""
+
+        if update is None:
+            return super().model_copy(deep=deep)
+        data = self.model_dump(mode="python", round_trip=True)
+        data.update(update)
+        return type(self).model_validate(data)
 
 
 class PublicModel(StrictModel):

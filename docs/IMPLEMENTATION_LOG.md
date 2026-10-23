@@ -580,3 +580,115 @@ and the simulator.
 
 P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
 schemas, without mutating the source recipe.
+
+## P0 fix3 / constructor and copy bypasses / 2026-10-23
+
+### Scope
+
+This pass responds only to `.orchestra/review_P0fix2/REVIEW_P0fix2.md`. It
+closes the three remaining bypasses without weakening any existing test.
+
+### 1. `model_construct` / `model_copy(update=...)` cannot skip validation
+
+`src/silicon_csi/config.py`: `StrictModel` now overrides both helpers.
+
+- `model_construct` routes `values` through `model_validate`, so unknown
+  fields, private model instances, and field/model validators all run.
+- `model_copy(update=...)` dumps the current model, applies the update, and
+  calls `model_validate` on the result. A copy without an update keeps the
+  regular pydantic copy path.
+
+Because every public model (`PublicModel` and its direct subclasses
+`PublicSimulationConfig`, `ObservationProfile`, `PublicCase`) inherits from
+`StrictModel`, both methods are sealed for all of them. Injecting a seeded
+`SimulationConfig` now raises `ValidationError` (`model_type`) instead of
+leaving the private instance inside `PublicCase.simulation`. Valid copies are
+rebuilt as plain `PublicSimulationConfig` objects with no `seed` attribute.
+
+### 2. Windows trailing dot/space path aliases are normalised
+
+`src/silicon_csi/cases/schema.py`: `_normalise_public_parts` splits on both
+separators, strips trailing dots and spaces from every segment (the Windows
+file-name rule), skips empty and `.` segments, rejects `..`, and case-folds
+what remains. `_validate_public_path` compares the first two normalised
+segments with `data/private`.
+
+This rejects `data./private./truth.json`, `data /private/x`,
+`data\private.\x`, `data/private /truth.json`, mixed-case variants, and
+multi-dot aliases such as `data.../private.../truth.json`. Public paths that
+only have a harmless trailing-dot segment, such as
+`data/cases./observed_lowres.png`, remain accepted.
+
+### 3. `FaultSpec.parameters` stays deeply immutable after copy/construct
+
+The same `StrictModel` overrides make `FaultSpec.model_construct` and
+`FaultSpec.model_copy(update={"parameters": {...}})` run the `parameters`
+validator again. The resulting mapping is a `MappingProxyType`, so item
+assignment raises `TypeError` and `update`/`clear` raise `AttributeError`.
+Invalid parameter updates are rejected by the `FaultSpec` model validator.
+
+### Tests added
+
+- `tests/unit/test_schema.py`:
+  - `TestPublicModelBypasses::test_model_construct_rejects_private_fields`
+  - `TestPublicModelBypasses::test_model_construct_rejects_private_simulation`
+  - `TestPublicModelBypasses::test_model_copy_revalidates_private_simulation`
+  - `TestPublicModelBypasses::test_model_copy_cannot_add_seed_to_public_simulation`
+  - `TestPublicModelBypasses::test_valid_model_copy_returns_plain_public_simulation`
+  - `TestPublicModelBypasses::test_constructing_a_public_case_from_itself_is_safe`
+  - `TestFaultSpec::test_parameters_stay_immutable_after_model_copy`
+  - `TestFaultSpec::test_invalid_parameters_after_model_copy_rejected`
+  - `TestFaultSpec::test_parameters_stay_immutable_after_model_construct`
+  - Windows alias cases added to `test_paths_into_private_data_rejected`
+    (both public path fields) and a harmless trailing-dot public path added to
+    `test_paths_outside_private_data_accepted`
+- `tests/integration/test_truth_firewall.py`:
+  - `test_model_construct_cannot_smuggle_a_seeded_simulation`
+  - `test_model_copy_cannot_smuggle_a_seeded_simulation`
+  - `test_model_copy_keeps_the_public_simulation_seed_free`
+  - Windows alias cases added to `test_public_paths_cannot_reach_private_data`
+
+### Evidence
+
+- Negative: `PublicCase.model_construct` with a seeded `SimulationConfig`
+  raises `ValidationError` instead of returning a case whose
+  `simulation.seed` is readable.
+- Negative: `PublicCase.model_copy(update={"simulation": seeded_config})`
+  raises the same error.
+- Positive: `case.model_copy(update={"inspection_budget": 4})` keeps
+  `type(copied.simulation) is PublicSimulationConfig` and
+  `hasattr(copied.simulation, "seed") is False`.
+- Negative: `FaultSpec.model_copy(update={"parameters": {"mask_shift": 2}})`
+  raises `ValidationError`; a valid update returns `mappingproxy`.
+- Negative: both public path fields reject every Windows trailing
+  dot/space alias listed above.
+
+### Final verification
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 433 passed in 0.95s
+
+.\.venv\Scripts\ruff.exe check .
+# All checks passed!
+
+.\.venv\Scripts\ruff.exe format --check .
+# 58 files already formatted
+```
+
+Targeted run:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/unit/test_schema.py tests/integration/test_truth_firewall.py -q
+# 232 passed in 0.30s
+```
+
+### Deviations from the blueprint
+
+NONE. Blueprint 9.2 public fields and 9.1 public/private separation are
+unchanged; only bypass paths now re-enter the existing validators.
+
+### Next task
+
+P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
+schemas, without mutating the source recipe.

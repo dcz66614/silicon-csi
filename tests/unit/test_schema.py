@@ -179,6 +179,54 @@ class TestPublicModelSealing:
             type(f"Leaky{public_model.__name__}", (public_model,), {})
 
 
+class TestPublicModelBypasses:
+    @pytest.mark.parametrize(
+        ("public_model", "values"),
+        [
+            (PublicSimulationConfig, {"seed": 42}),
+            (ObservationProfile, {"public_height_probe_x": (16,), "master_seed": 20001}),
+        ],
+    )
+    def test_model_construct_rejects_private_fields(
+        self, public_model: type, values: dict[str, Any]
+    ) -> None:
+        with pytest.raises(ValidationError):
+            public_model.model_construct(**values)
+
+    def test_model_construct_rejects_private_simulation(self) -> None:
+        payload = valid_public_case_payload()
+        payload["simulation"] = SimulationConfig(
+            width=128, height=96, substrate_start_z=64, seed=777
+        )
+        with pytest.raises(ValidationError):
+            PublicCase.model_construct(**payload)
+
+    def test_model_copy_revalidates_private_simulation(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        private_config = SimulationConfig(width=128, height=96, substrate_start_z=64, seed=777)
+        with pytest.raises(ValidationError):
+            case.model_copy(update={"simulation": private_config})
+
+    def test_model_copy_cannot_add_seed_to_public_simulation(self) -> None:
+        config = PublicSimulationConfig()
+        with pytest.raises(ValidationError):
+            config.model_copy(update={"seed": 42})
+
+    def test_valid_model_copy_returns_plain_public_simulation(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        copied = case.model_copy(update={"inspection_budget": 4})
+        assert copied.inspection_budget == 4
+        assert type(copied.simulation) is PublicSimulationConfig
+        assert not hasattr(copied.simulation, "seed")
+
+    def test_constructing_a_public_case_from_itself_is_safe(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        copied = PublicCase.model_construct(**case.model_dump())
+        assert type(copied.simulation) is PublicSimulationConfig
+        assert not hasattr(copied.simulation, "seed")
+        assert copied == case
+
+
 class TestSteps:
     @pytest.mark.parametrize(
         "payload",
@@ -438,6 +486,35 @@ class TestFaultSpec:
         source["extra"] = 1
         assert dict(fault.parameters) == {"mask_shift": 4}
 
+    def test_parameters_stay_immutable_after_model_copy(self) -> None:
+        fault = FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={"mask_shift": 4})
+        copied = fault.model_copy(update={"parameters": {"mask_shift": 3}})
+        assert isinstance(copied.parameters, Mapping)
+        assert dict(copied.parameters) == {"mask_shift": 3}
+        with pytest.raises(TypeError):
+            copied.parameters["mask_shift"] = 999  # type: ignore[index]
+        with pytest.raises(AttributeError):
+            copied.parameters.update({"mask_shift": 999})  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize(
+        "parameters",
+        [{"mask_shift": 2}, {"mask_shift": 4, "extra": 1}],
+    )
+    def test_invalid_parameters_after_model_copy_rejected(self, parameters: dict[str, int]) -> None:
+        fault = FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={"mask_shift": 4})
+        with pytest.raises(ValidationError):
+            fault.model_copy(update={"parameters": parameters})
+
+    def test_parameters_stay_immutable_after_model_construct(self) -> None:
+        fault = FaultSpec.model_construct(
+            step_id="S03", fault_type="MASK_SHIFT", parameters={"mask_shift": 4}
+        )
+        assert isinstance(fault.parameters, Mapping)
+        with pytest.raises(TypeError):
+            fault.parameters["mask_shift"] = 999  # type: ignore[index]
+        with pytest.raises(AttributeError):
+            fault.parameters.clear()  # type: ignore[attr-defined]
+
     def test_parameters_serialize_as_a_plain_json_object(self) -> None:
         fault = FaultSpec(step_id="S03", fault_type="MASK_SHIFT", parameters={"mask_shift": 4})
         dumped = fault.model_dump()
@@ -608,6 +685,12 @@ class TestPublicCase:
             "data/./private/truth.json",
             "DATA/Private/truth.json",
             "data/private",
+            "data./private./truth.json",
+            "data /private/x",
+            "data\\private.\\x",
+            "data/private /truth.json",
+            "DATA./Private./truth.json",
+            "data.../private.../truth.json",
         ],
     )
     def test_paths_into_private_data_rejected(self, file_field: str, bad_path: str) -> None:
@@ -623,6 +706,7 @@ class TestPublicCase:
             "data/cases/CASE-001/observed_lowres.png",
             "data/cases/private_looking_name.png",
             "data/private_notes/public.md",
+            "data/cases./observed_lowres.png",
         ],
     )
     def test_paths_outside_private_data_accepted(self, good_path: str) -> None:

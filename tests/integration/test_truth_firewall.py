@@ -213,6 +213,27 @@ class TestPublicCaseDataFirewall:
             with pytest.raises(TypeError, match="sealed"):
                 type(f"Leaky{model.__name__}", (model,), {})
 
+    def test_model_construct_cannot_smuggle_a_seeded_simulation(self) -> None:
+        payload = valid_public_case_payload()
+        payload["simulation"] = SimulationConfig(
+            width=128, height=96, substrate_start_z=64, seed=777
+        )
+        with pytest.raises(ValidationError):
+            PublicCase.model_construct(**payload)
+
+    def test_model_copy_cannot_smuggle_a_seeded_simulation(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        private_config = SimulationConfig(width=128, height=96, substrate_start_z=64, seed=777)
+        with pytest.raises(ValidationError):
+            case.model_copy(update={"simulation": private_config})
+
+    def test_model_copy_keeps_the_public_simulation_seed_free(self) -> None:
+        case = PublicCase.model_validate(valid_public_case_payload())
+        copied = case.model_copy(update={"inspection_budget": 4})
+        assert copied.inspection_budget == 4
+        assert type(copied.simulation) is PublicSimulationConfig
+        assert not hasattr(copied.simulation, "seed")
+
     @pytest.mark.parametrize("private_field", sorted(PRIVATE_FIELDS))
     def test_private_fields_cannot_enter_a_public_case(self, private_field: str) -> None:
         payload = valid_public_case_payload()
@@ -231,6 +252,9 @@ class TestPublicCaseDataFirewall:
             "data\\private\\truth.json",
             "./data/private/truth.json",
             "DATA/PRIVATE/truth.json",
+            "data./private./truth.json",
+            "data /private/x",
+            "data\\private.\\x",
         ],
     )
     def test_public_paths_cannot_reach_private_data(

@@ -70,13 +70,31 @@ def _validate_relative_path(value: str) -> str:
 PRIVATE_DATA_PARTS = ("data", "private")
 
 
+def _normalise_public_parts(value: str) -> tuple[str, ...]:
+    """Split a path into Windows-normalised, case-folded segments.
+
+    Windows strips trailing dots and spaces from every file-name segment, so
+    ``data./private./truth.json`` names the same location as
+    ``data/private/truth.json``. Normalising before the private-directory check
+    is what stops those aliases from slipping through.
+    """
+
+    normalised: list[str] = []
+    for raw_part in re.split(r"[\\/]+", value):
+        part = raw_part.rstrip(" .")
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            raise ValueError("path must not contain '..'")
+        normalised.append(part.casefold())
+    return tuple(normalised)
+
+
 def _validate_public_path(value: str) -> str:
     """Reject any public path that resolves into the private data directory."""
 
     _validate_relative_path(value)
-    normalised = PurePosixPath(value.replace("\\", "/"))
-    leading = tuple(part.casefold() for part in normalised.parts[:2])
-    if leading == PRIVATE_DATA_PARTS:
+    if _normalise_public_parts(value)[:2] == PRIVATE_DATA_PARTS:
         raise ValueError("public paths must not point into data/private")
     return value
 
