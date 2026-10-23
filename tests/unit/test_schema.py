@@ -537,6 +537,43 @@ class TestPublicCase:
             PublicCase.model_validate(payload)
 
     @pytest.mark.parametrize(
+        "file_field",
+        ["public_image_file", "published_observations_file"],
+    )
+    @pytest.mark.parametrize(
+        "bad_path",
+        [
+            "data/private/truth.json",
+            "data\\private\\truth.json",
+            "./data/private/truth.json",
+            "data//private/truth.json",
+            "data/./private/truth.json",
+            "DATA/Private/truth.json",
+            "data/private",
+        ],
+    )
+    def test_paths_into_private_data_rejected(self, file_field: str, bad_path: str) -> None:
+        payload = valid_public_case_payload()
+        payload[file_field] = bad_path
+        with pytest.raises(ValidationError, match="data/private"):
+            PublicCase.model_validate(payload)
+
+    @pytest.mark.parametrize(
+        "good_path",
+        [
+            "observed_lowres.png",
+            "data/cases/CASE-001/observed_lowres.png",
+            "data/cases/private_looking_name.png",
+            "data/private_notes/public.md",
+        ],
+    )
+    def test_paths_outside_private_data_accepted(self, good_path: str) -> None:
+        payload = valid_public_case_payload()
+        payload["public_image_file"] = good_path
+        case = PublicCase.model_validate(payload)
+        assert case.public_image_file == good_path
+
+    @pytest.mark.parametrize(
         "bad_hash",
         ["sha256:abc", "sha256:" + "A" * 64, "md5:" + "a" * 64, "a" * 64],
     )

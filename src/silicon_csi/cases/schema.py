@@ -53,8 +53,23 @@ def _validate_relative_path(value: str) -> str:
     return value
 
 
+PRIVATE_DATA_PARTS = ("data", "private")
+
+
+def _validate_public_path(value: str) -> str:
+    """Reject any public path that resolves into the private data directory."""
+
+    _validate_relative_path(value)
+    normalised = PurePosixPath(value.replace("\\", "/"))
+    leading = tuple(part.casefold() for part in normalised.parts[:2])
+    if leading == PRIVATE_DATA_PARTS:
+        raise ValueError("public paths must not point into data/private")
+    return value
+
+
 Sha256 = Annotated[str, AfterValidator(_validate_sha256)]
 RelativePath = Annotated[str, AfterValidator(_validate_relative_path)]
+PublicRelativePath = Annotated[str, AfterValidator(_validate_public_path)]
 Probability = Annotated[float, Field(strict=True, ge=0.0, le=1.0)]
 PositiveFloat = Annotated[float, Field(strict=True, gt=0.0)]
 
@@ -288,8 +303,8 @@ class PublicCase(StrictModel):
     observation_profile: ObservationProfile
     inspection_budget: StrictInt = Field(default=8, ge=0)
     allowed_probes: tuple[ProbeType, ...] = Field(min_length=1)
-    public_image_file: RelativePath
-    published_observations_file: RelativePath
+    public_image_file: PublicRelativePath
+    published_observations_file: PublicRelativePath
 
     @field_validator("allowed_probes")
     @classmethod
