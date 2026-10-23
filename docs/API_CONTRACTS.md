@@ -50,5 +50,15 @@ Every PNG carries `SIMULATED DATA / NOT A REAL MICROGRAPH`. Without
 
 `src/silicon_csi/cases/schema.py` and `src/silicon_csi/config.py` remain strict:
 unknown fields, incompatible schema versions, invalid material or fault
-parameters, unsafe output paths, and malformed digests are rejected. A
-`PublicCase` cannot carry `true_hypothesis` or `master_seed`.
+parameters, unsafe output paths, and malformed digests are rejected.
+
+- `PublicCase.simulation` is a `PublicSimulationConfig` with exactly `width`,
+  `height`, and `substrate_start_z`; a seed is an unknown field and is rejected.
+  `SimulationConfig` keeps the private `seed` for recipes and simulation.
+- `PublicCase.public_image_file` and `published_observations_file` use
+  `PublicRelativePath`, which additionally rejects any path resolving into
+  `data/private` (including backslash, `./`, and case variants).
+- `FaultSpec.parameters` is a read-only mapping; assignment, deletion, and
+  mutating dict methods raise `TypeError`/`AttributeError`.
+- `CaseBundle` pairs a `PublicCase` and `PrivateTruth` with the same `case_id`.
+  The public half serializes without any private field.

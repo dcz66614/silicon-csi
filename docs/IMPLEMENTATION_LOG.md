@@ -389,3 +389,107 @@ was copied.
 
 P1 Gate review, then P2 / T08: four `FaultSpec` overrides that reuse
 `simulate()` and leave the source recipe unchanged.
+
+## P0 fix / REVIEW_P0 issues 1-5 / 2026-10-23
+
+### Scope
+
+This pass responds only to `.orchestra/review_P0/REVIEW_P0.md`. Each issue was
+fixed on local `master` in a separate commit and verified with real pytest
+coverage. No blueprint values were changed to make a test pass.
+
+### 1. `PublicCase` no longer exposes a seed (commit `1d240a4`)
+
+- `src/silicon_csi/config.py`: added `PublicSimulationConfig` with exactly
+  `width`, `height`, `substrate_start_z`; `SimulationConfig` now extends it
+  with the private `seed`.
+- `src/silicon_csi/cases/schema.py`: `PublicCase.simulation` uses
+  `PublicSimulationConfig`.
+- `tests/unit/test_schema.py`: added public-config field tests, a test that a
+  seed is rejected, and a test that serialized `simulation` has only the three
+  blueprint 9.2 keys.
+- Positive evidence: a valid public case serializes
+  `simulation = {width, height, substrate_start_z}`.
+- Negative evidence: `simulation.seed = 20001` raises `ValidationError`.
+
+### 2. Public paths cannot point into `data/private` (commit `7026d26`)
+
+- `src/silicon_csi/cases/schema.py`: added `PublicRelativePath`; it keeps all
+  relative-path checks and rejects paths whose first two normalized segments
+  case-insensitively equal `data/private`.
+- `PublicCase.public_image_file` and `published_observations_file` now use
+  `PublicRelativePath`.
+- `tests/unit/test_schema.py`: covers `data/private/...`, backslash, `./`,
+  duplicate-slash, dot-segment, and mixed-case variants; also verifies public
+  paths such as `data/cases/...` remain accepted.
+- Negative evidence: `published_observations_file = data/private/truth.json`
+  raises `ValidationError`.
+
+### 3. Real P0-P1 tests replace empty files (commit `251b20e`)
+
+- `tests/unit/test_geometry.py`: 46 real tests for DEPOSIT, COAT, PATTERN,
+  STRIP, ETCH, CMP, in-place buffers, uneven surfaces, atomic failure, and
+  shared grid/material validation.
+- `tests/integration/test_truth_firewall.py`: 20 real tests. It parses the
+  actual `silicon_csi` import graph, resolves relative and submodule imports,
+  proves the diagnostics dependency closure excludes
+  `cases.generator`/`evaluation.scorer` and `PrivateTruth`, and tests the
+  scanner against planted violations. It also checks public schema/serialized
+  JSON for private fields, seed absence, `data/private` path rejection, and
+  `.gitignore` coverage for `data/private`.
+- Later-stage empty tests were intentionally left untouched for their own
+  tickets: `tests/integration/test_faults.py` (T08), `test_observation.py`
+  (T11), `test_likelihood.py` (T14), `test_diagnosis.py` (T15),
+  `test_counterfactual.py` (T17), `test_cli.py` (T21), and
+  `tests/e2e/test_ui_smoke.py` (T19-T20). Empty P2-P4 source modules likewise
+  remain for those tasks.
+
+### 4. `FaultSpec.parameters` is deeply immutable (commit `2caed3c`)
+
+- `src/silicon_csi/cases/schema.py`: `parameters` is now a read-only
+  `MappingProxyType`; a field serializer emits a plain dict for JSON.
+- `tests/unit/test_schema.py`: assignment and deletion raise `TypeError`;
+  `update`/`pop`/`clear` raise `AttributeError`; mutating the source dict after
+  construction does not affect the validated fault; `model_dump`/JSON round-trip
+  remain plain objects.
+- Negative evidence: `f.parameters["mask_shift"] = 999` raises
+  `TypeError: 'mappingproxy' object does not support item assignment`.
+
+### 5. `CaseBundle` added per blueprint 9.1 (commit `918f9f4`)
+
+- `src/silicon_csi/cases/schema.py`: added `CaseBundle` with
+  `public_case`, `private_truth`, matching `case_id` validation, and a
+  `case_id` property. Both halves are required.
+- `tests/unit/test_schema.py`: covers pairing, H0 (`true_hypothesis=None`),
+  mismatched ids, missing halves, extra fields, JSON round-trip, frozen
+  top-level fields, and truth-free public serialization.
+- Blueprint 9.1 files `core/materials.py`, `core/state.py`, and
+  `recipes/via_basic_v1.json`, also cited by the review, already exist from
+  P1/T03-T07 and were verified present.
+
+### Final verification
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 392 passed in 0.89s
+
+.\.venv\Scripts\ruff.exe check .
+# All checks passed!
+
+.\.venv\Scripts\ruff.exe format --check .
+# 58 files already formatted
+```
+
+Targeted counts: `test_schema.py` 171, `test_geometry.py` 46,
+`test_truth_firewall.py` 20.
+
+### Deviations from the blueprint
+
+NONE. The new `PublicSimulationConfig` is an internal split of the existing
+`SimulationConfig`; recipes still carry `seed` in their private simulation
+configuration, while blueprint 9.2 public cases do not.
+
+### Next task
+
+P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
+schemas, without mutating the source recipe.
