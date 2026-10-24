@@ -35,6 +35,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "dev-batch":
+        if args.out is not None:
+            args.out.mkdir(parents=True, exist_ok=True)
         summary = generate_dev_cases(args.out)
         print(
             f"generated {summary['generated_cases']} DEV cases, "

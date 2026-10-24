@@ -1327,3 +1327,80 @@ All checks passed!
 $ ruff format --check .
 61 files already formatted
 ```
+
+## P3 / T13-T14 / 2026-10-24
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:**
+   `src/silicon_csi/diagnostics/hypotheses.py` enumerates H0 plus the four
+   fault families on the section 8.1 grids, drops shifts and metal thicknesses
+   that the recipe cannot accept, assigns the category-balanced prior, and
+   applies `max_simulations`. `src/silicon_csi/diagnostics/likelihood.py` turns
+   one `simulate()` result into the public downsample and column heights, then
+   scores the image and the published height probes. Missing and `unavailable`
+   heights are skipped. `src/silicon_csi/diagnostics/infer.py` multiplies prior
+   by likelihood and normalises with `scipy.special.logsumexp`.
+   `tests/unit/test_likelihood.py` and `tests/integration/test_diagnosis.py`
+   cover the grid, the noise formula, truncation, and the DEV posterior.
+   `src/silicon_csi/cli.py` creates a missing `dev-batch --out` directory
+   before generation, and `tests/integration/test_benchmark.py` points that
+   command at a directory that does not exist yet.
+
+2. **Minimal runnable commands:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\ruff.exe check .
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\ruff.exe format --check .
+   ```
+
+3. **Real test and quality results:** 18 new tests (17 in
+   `tests/unit/test_likelihood.py`, 1 in `tests/integration/test_diagnosis.py`).
+   The DEV posterior test alone was `1 passed in 67.68s`. The full suite was
+   `609 passed in 75.33s`. `ruff check .` printed `All checks passed!`, and
+   `ruff format --check .` printed `61 files already formatted`.
+
+4. **Positive and negative concrete results:** `via_basic_v1` enumerates 106
+   legal candidates (1 H0, 8 MASK_SHIFT, 5 OVERETCH, 5 UNDERDEPOSIT,
+   87 PARTICLE_BLOCK) with `search_truncated=False`. Family prior mass is
+   0.10 for H0 and 0.225 for each fault family. On generated `DEV-000`
+   (NO_FAULT, seed 0) the H0 posterior is 1.0. On generated `DEV-001`
+   (MASK_SHIFT, seed 1) the MASK_SHIFT family posterior is 1.0 against a
+   prior of 0.225. Both posteriors sum to 1.0. The 50-case DEV test passed
+   its computed checks: H0 is the mode on clean cases more often than 1/5,
+   and on cases whose public image or heights differ from the nominal run the
+   true family posterior exceeds that family's prior, the mean posterior
+   exceeds the mean prior, and the MAP family matches more often than 1/5.
+   Negative: a height marked `unavailable` contributes `L_meas=0.0`, while
+   the same probe with value 0 against a predicted height of 10 contributes
+   `L_meas=50.0`. `max_simulations=10` returns 10 hypotheses
+   (H0, eight MASK_SHIFT, one OVERETCH), `search_truncated=True`, and
+   `enumerated_count=106`.
+
+5. **Deviations from the blueprint:** The section 8.3 sketch reads
+   `public_case.recipe`. The locked `PublicCase` schema has `recipe_id` and
+   `recipe_hash` only, so `evaluate_posterior` takes the public `Recipe`
+   separately and checks the id and grid size. No recipe hash was added.
+   When the particle grid does not fit in `max_simulations`, the returned
+   particle candidates are spaced across that grid and `search_truncated` is
+   set. A second pass that refines around the best coarse cells is left to
+   the T15 runner. `via_basic_v1` has 106 candidates, under the default 300,
+   so the DEV posteriors use the full grid. `L_meas` is the section 8.2
+   quadratic term only. Top-3, `ambiguous`, and `out_of_model` are T15.
+   Golden digests, schemas, and the private-truth firewall imports are
+   unchanged.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+609 passed in 75.33s (0:01:15)
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+61 files already formatted
+```

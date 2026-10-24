@@ -162,7 +162,9 @@ def test_invalid_generation_is_counted_and_does_not_stop_the_batch(
 def test_cli_dev_batch_writes_the_summary(tmp_path: Path) -> None:
     from silicon_csi.cli import main
 
-    assert main(["dev-batch", "--out", str(tmp_path)]) == 0
-    summary = json.loads((tmp_path / benchmark.SUMMARY_RELATIVE_PATH).read_text(encoding="utf-8"))
+    out = tmp_path / "new-root"
+    assert not out.exists()
+    assert main(["dev-batch", "--out", str(out)]) == 0
+    summary = json.loads((out / benchmark.SUMMARY_RELATIVE_PATH).read_text(encoding="utf-8"))
     assert summary["generated_cases"] == 50
     assert summary["invalid_cases"] == 0
