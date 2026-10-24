@@ -1802,3 +1802,73 @@ scorer's own output, written after grading; diagnostics never read
 `data/results` and the folder is git-ignored. Judged non-blocking under
 the project's truth-isolation scope. If reports are ever shared, strip the
 per-case truth fields and keep only the aggregate counts of spec 11.5.
+
+## P4 / T19 / 2026-10-24
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:**
+   `app.py` is the only Streamlit entry. It switches among Home, Fabrication
+   Timeline, and Target vs Observation. `src/silicon_csi/application.py` is
+   the public layer those pages call. It runs `simulate()` for nominal frames
+   and reads `data/cases/*/public.json` plus the published observation image.
+   `src/silicon_csi/reporting/plots.py` adds `plot_grid()`, the one figure
+   used by every grid view. The colour bar and the hover text both name the
+   material. `src/silicon_csi/ui/` holds the three pages and
+   `st.cache_resource` / `st.cache_data` wrappers. Timeline and target cells
+   are copies of `SimulationResult.snapshots`. The observation figure is the
+   public image, not a hidden full-resolution grid.
+   `tests/unit/test_ui_public.py` and `tests/e2e/test_ui_smoke.py` cover the
+   new behaviour. `tests/e2e/test_ui_smoke.py` was empty and now runs `app.py`
+   through `streamlit.testing.v1.AppTest`.
+
+2. **Minimal runnable command:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m streamlit run app.py
+   ```
+
+   Run that from the repo root. The page list is Home, Fabrication Timeline,
+   and Target vs Observation.
+
+3. **Real test and quality results:** 10 new tests. The full suite was
+   `670 passed in 145.67s (0:02:25)`. `ruff check .` printed
+   `All checks passed!`. `ruff format --check .` printed
+   `78 files already formatted`.
+
+4. **Positive and negative concrete results:** `timeline_frames` on
+   `recipes/via_basic_v1.json` returned 9 frames, `equal True`, final shape
+   `(96, 128)`, matching an independent `simulate()` call.
+   `plot_grid` on snapshot 2 had `plot_cells True`. A generated `CASE-901`
+   with a real `MASK_SHIFT` fault summarized as `rejected []`,
+   `has_MASK_SHIFT False`, `has_master_seed False`. Putting
+   `true_hypothesis` and `master_seed` into a public JSON file raised
+   `ValidationError` with `error_count 2`. `plot_grid` on material code 9
+   raised `ValueError: grid contains invalid material codes: [9]`.
+
+5. **Deviations from the blueprint:** NONE. Section 10.5 benchmark charts,
+   Investigation probes, submit/reveal, counterfactual views, and CLI export
+   are later tickets and were not added. The Home "Run benchmark" control is
+   only an entry; it points at the existing CLI benchmark command. The public
+   observation stays at its published shape and is not resized onto the
+   target grid. Golden digests were not changed. TEST was not run.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+670 passed in 145.67s (0:02:25)
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+78 files already formatted
+
+positive frames 9 equal True shape (96, 128)
+positive plot_cells True
+positive summary CASE-901 rejected [] has_MASK_SHIFT False has_master_seed False
+negative summary ValidationError 2
+negative plot ValueError grid contains invalid material codes: [9]
+```
