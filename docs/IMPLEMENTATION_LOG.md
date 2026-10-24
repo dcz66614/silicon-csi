@@ -1792,3 +1792,13 @@ $ ruff format --check .
 71 files already formatted
 ```
 
+
+## Known limitation (T18 review, orchestrator note, 2026-10-24)
+
+Copilot's T18 review flagged that `data/results/val_report/report.json`
+contains per-case `truth_type`, `category`, `h0_case` and
+`identifiability_tag` next to each scored row. This is the independent
+scorer's own output, written after grading; diagnostics never read
+`data/results` and the folder is git-ignored. Judged non-blocking under
+the project's truth-isolation scope. If reports are ever shared, strip the
+per-case truth fields and keep only the aggregate counts of spec 11.5.
