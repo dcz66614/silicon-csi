@@ -33,11 +33,16 @@ def _workspace() -> str:
 
 
 def _open(case_id: str, root: str) -> Investigation:
-    current = st.session_state.get("investigation")
+    store = st.session_state.get("investigations")
+    if not isinstance(store, dict):
+        store = {}
+        st.session_state["investigations"] = store
+    key = (case_id, root)
+    current = store.get(key)
     if isinstance(current, Investigation) and current.case_id == case_id and current.base == root:
         return current
     opened = start_investigation(case_id, root)
-    st.session_state["investigation"] = opened
+    store[key] = opened
     return opened
 
 

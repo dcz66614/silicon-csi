@@ -38,6 +38,7 @@ from silicon_csi.diagnostics.counterfactual import replay_counterfactual
 from silicon_csi.diagnostics.infer import DiagnosisReport, PublicObservations, diagnose
 from silicon_csi.evaluation.benchmark import DEV_CATEGORIES, fault_for
 from silicon_csi.evaluation.scorer import grade, grade_prediction
+from silicon_csi.ui.investigation import _open
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RECIPE_PATH = PROJECT_ROOT / "recipes" / "via_basic_v1.json"
@@ -247,6 +248,50 @@ class TestReveal:
         used = sum(1 for row in inspection_history(session) if int(row["cost"]) > 0)
         assert shown["inspections_used"] == used
         assert used == 1
+
+
+class TestInvestigationPerCase:
+    def test_budget_history_and_submit_survive_switching_cases(
+        self, dev_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        case_a = _save_dev(dev_root, 1)
+        case_b = _save_dev(dev_root, 2)
+        root = str(dev_root)
+        state: dict[str, object] = {}
+        monkeypatch.setattr("silicon_csi.ui.investigation.st.session_state", state)
+
+        opened = _open(case_a, root)
+        before = probe_balance(opened)
+        outcome = run_probe(opened, "HEIGHT_PROBE", 3)
+        assert outcome["charged"] == PROBE_COSTS["HEIGHT_PROBE"]
+        spent = probe_balance(opened)
+        assert spent["remaining"] == before["remaining"] - PROBE_COSTS["HEIGHT_PROBE"]
+        history = inspection_history(opened)
+        assert any(row["probe"] == "HEIGHT_PROBE" and row["x"] == 3 for row in history)
+        ranked = rank_candidates(opened)
+
+        other = _open(case_b, root)
+        assert other is not opened
+        other_balance = probe_balance(other)
+
+        returned = _open(case_a, root)
+        assert returned is opened
+        assert probe_balance(returned) == spent
+        assert inspection_history(returned) == history
+        assert returned.ranking is ranked
+
+        submit_conclusion(returned)
+        assert returned.submitted
+        assert _open(case_b, root) is other
+        assert probe_balance(other) == other_balance
+        locked = _open(case_a, root)
+        assert locked is opened
+        assert locked.submitted
+        assert locked.submitted_report is ranked
+        with pytest.raises(RuntimeError, match="inspection is closed after submit"):
+            run_probe(locked, "HEIGHT_PROBE", 4)
+        assert probe_balance(locked) == spent
+        assert inspection_history(locked) == history
 
 
 def _imports(path: Path) -> tuple[set[str], set[str]]:
