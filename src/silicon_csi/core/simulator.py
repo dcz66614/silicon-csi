@@ -11,11 +11,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from silicon_csi.cases.faults import fault_step_override
 from silicon_csi.cases.schema import (
     CmpStep,
     CoatStep,
     DepositStep,
     EtchStep,
+    FaultSpec,
     InitStep,
     PatternStep,
     Recipe,
@@ -109,19 +111,30 @@ class SimulationResult:
 
 
 def _normalise_overrides(
-    recipe: Recipe, overrides: Mapping[str, Step | StepOverride] | None
+    recipe: Recipe,
+    overrides: Mapping[str, Step | StepOverride | FaultSpec] | FaultSpec | None,
 ) -> dict[str, StepOverride]:
     if overrides is None:
         return {}
+    if isinstance(overrides, FaultSpec):
+        overrides = {overrides.step_id: overrides}
     if not isinstance(overrides, Mapping):
-        raise ValueError("overrides must be a mapping of step_id to replacement")
+        raise ValueError("overrides must be a FaultSpec or mapping of step_id to replacement")
 
     known_ids = {step.id for step in recipe.steps}
     normalised: dict[str, StepOverride] = {}
     for step_id, override in overrides.items():
         if step_id not in known_ids:
             raise ValueError(f"override step_id {step_id!r} is not in the recipe")
-        candidate = override if isinstance(override, StepOverride) else StepOverride(override)
+        if isinstance(override, FaultSpec):
+            if override.step_id != step_id:
+                raise ValueError(
+                    f"override key {step_id!r} does not match fault step id {override.step_id!r}"
+                )
+            step, blocked_columns = fault_step_override(recipe, override)
+            candidate = StepOverride(step, blocked_columns)
+        else:
+            candidate = override if isinstance(override, StepOverride) else StepOverride(override)
         if candidate.step.id != step_id:
             raise ValueError(
                 f"override key {step_id!r} does not match step id {candidate.step.id!r}"
@@ -137,7 +150,7 @@ def _normalise_overrides(
 def simulate(
     recipe: Recipe,
     config: SimulationConfig | None = None,
-    overrides: Mapping[str, Step | StepOverride] | None = None,
+    overrides: Mapping[str, Step | StepOverride | FaultSpec] | FaultSpec | None = None,
 ) -> SimulationResult:
     """Execute ``recipe`` and return every immutable intermediate snapshot.
 

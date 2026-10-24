@@ -1152,3 +1152,29 @@ No case writer currently calls `write_private()` outside tests.
 
 P2 / T08: implement the four `FaultSpec` overrides on top of the now-sealed
 schemas, without mutating the source recipe.
+
+## P2 / T08-T09 / 2026-10-24
+
+### Five pieces of evidence
+
+1. **Changed files and reasons:** `src/silicon_csi/cases/faults.py` converts each
+   validated `FaultSpec` into a temporary replacement; `src/silicon_csi/core/simulator.py`
+   accepts a single spec or step-keyed overrides and validates compatibility;
+   `src/silicon_csi/core/random.py` creates the three independent child streams.
+   `tests/integration/test_faults.py` and `tests/unit/test_seed_replay.py` cover
+   fault behavior, recipe immutability, rejection cases, repeatable digests, and
+   stream independence. No recipe or exporter was changed.
+2. **Minimal runnable command:** with `PYTHONPATH=src`, run
+   `pytest -q tests/integration/test_faults.py tests/unit/test_seed_replay.py`.
+3. **Real test and quality results:** focused tests: `51 passed in 0.44s`;
+   `pytest -q`: `552 passed in 1.48s`; `ruff check .`: `All checks passed!`;
+   `ruff format --check .`: `51 files already formatted`. Coverage includes all
+   four fault effects, recipe/file immutability, mismatch errors, same-seed
+   digest replay, and independent advancement of each stream.
+4. **Positive and negative evidence:** a MASK_SHIFT run printed
+   `positive: fault changed final digest: True`. A MASK_SHIFT on an ETCH step
+   printed `negative: ValueError: MASK_SHIFT is not compatible with step 'S04'
+   of type 'ETCH'`.
+5. **Deviations from the blueprint:** NONE. The requested separate report at
+   `C:\Users\Du200\Projects\silicon-csi\.orchestra\P2a_report.md` could not be
+   written because filesystem permission was denied.

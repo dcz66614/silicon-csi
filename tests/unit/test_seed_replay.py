@@ -12,6 +12,7 @@ import pytest
 from silicon_csi.cases.schema import Recipe
 from silicon_csi.config import SimulationConfig
 from silicon_csi.core.materials import Material
+from silicon_csi.core.random import create_rng_streams
 from silicon_csi.core.simulator import (
     SimulationResult,
     StepOverride,
@@ -157,6 +158,36 @@ class TestDigestReplay:
         _ = simulate(recipe, overrides={"S01": _deposit_override(1)})
         second = simulate(recipe)
         assert first.final_digest == second.final_digest
+
+    def test_seeded_grid_digest_is_repeatable(self) -> None:
+        recipe = make_recipe()
+        assert simulate(recipe).final_digest == simulate(recipe).final_digest
+
+
+class TestRandomStreams:
+    def test_streams_repeat_for_the_same_seed(self) -> None:
+        first = create_rng_streams(123)
+        second = create_rng_streams(123)
+        for first_stream, second_stream in zip(first, second, strict=True):
+            assert np.array_equal(
+                first_stream.integers(0, 2**32, size=8),
+                second_stream.integers(0, 2**32, size=8),
+            )
+
+    @pytest.mark.parametrize("advanced_index", range(3), ids=["process", "fault", "observation"])
+    def test_advancing_one_stream_does_not_advance_the_others(self, advanced_index: int) -> None:
+        advanced = create_rng_streams(123)
+        reference = create_rng_streams(123)
+        advanced[advanced_index].integers(0, 2**32, size=100)
+
+        for index, (advanced_stream, reference_stream) in enumerate(
+            zip(advanced, reference, strict=True)
+        ):
+            if index != advanced_index:
+                assert np.array_equal(
+                    advanced_stream.integers(0, 2**32, size=8),
+                    reference_stream.integers(0, 2**32, size=8),
+                )
 
 
 def _deposit_override(thickness: int, step_id: str = "S01"):
