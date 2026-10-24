@@ -190,7 +190,9 @@ class TestDiagnosticsDependencyTree:
 
         for module in roots:
             tree = ast.parse(paths[module].read_text(encoding="utf-8"), filename=str(paths[module]))
-            assert referenced_names(tree).isdisjoint(FORBIDDEN_STORAGE_NAMES)
+            names = referenced_names(tree)
+            assert names.isdisjoint(FORBIDDEN_STORAGE_NAMES)
+            assert names.isdisjoint(FORBIDDEN_SCHEMA_NAMES)
 
     def test_scanner_detects_truth_storage_imports(self) -> None:
         tree = ast.parse("from silicon_csi.cases.storage import load_private_truth\n")
@@ -202,6 +204,12 @@ class TestDiagnosticsDependencyTree:
             "import silicon_csi.cases.storage as storage\nstorage.load_private_truth('CASE-001')\n"
         )
         assert "load_private_truth" in referenced_names(usage)
+
+    def test_scanner_detects_qualified_private_truth_access(self) -> None:
+        usage = ast.parse(
+            "import silicon_csi.cases.schema as schema\nschema.PrivateTruth.model_validate({})\n"
+        )
+        assert "PrivateTruth" in referenced_names(usage)
 
     def test_scanner_detects_direct_and_submodule_imports(self) -> None:
         tree = ast.parse(

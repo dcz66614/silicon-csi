@@ -7,6 +7,7 @@ import pytest
 
 from silicon_csi.cases.observation import (
     PROBE_COSTS,
+    WINDOW_WIDTH,
     ObservationService,
     add_label_noise,
     downsample_material_grid,
@@ -190,9 +191,10 @@ class TestObservationService:
 
     def test_window_scan_and_material_probe_return_material_codes(self) -> None:
         service = self.make_service()
-        window = service.window_scan(8, width=4)
+        window = service.window_scan(8)
         assert len(window.value) == 16
-        assert all(len(row) == 4 for row in window.value)
+        assert {len(row) for row in window.value} == {WINDOW_WIDTH}
+        assert len(window.value[0]) <= 16
         assert all(code in range(5) for row in window.value for code in row)
 
         material = service.material_probe(1, 1)

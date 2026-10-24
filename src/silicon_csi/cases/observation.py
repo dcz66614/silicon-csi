@@ -185,8 +185,8 @@ class ObservationService:
     def material_probe(self, x: int, z: int) -> ObservationRecord:
         return self._request("MATERIAL_PROBE", x=x, z=z)
 
-    def window_scan(self, x_center: int, width: int = WINDOW_WIDTH) -> ObservationRecord:
-        return self._request("WINDOW_SCAN", x=x_center, z=None, width=width)
+    def window_scan(self, x_center: int) -> ObservationRecord:
+        return self._request("WINDOW_SCAN", x=x_center, z=None)
 
     def _request(
         self,
@@ -194,7 +194,6 @@ class ObservationService:
         *,
         x: int,
         z: int | None,
-        width: int | None = None,
     ) -> ObservationRecord:
         if probe not in self._allowed_probes:
             raise ValueError(f"probe {probe} is not allowed for this case")
@@ -210,12 +209,7 @@ class ObservationService:
             or not 0 <= z < self._grid.shape[0]
         ):
             raise ValueError("probe z must be inside the grid height")
-        if width is not None and (
-            isinstance(width, bool) or not isinstance(width, int) or width <= 0
-        ):
-            raise ValueError("window width must be a positive integer")
-
-        key = (probe, int(x), None if z is None else int(z), width)
+        key = (probe, int(x), None if z is None else int(z))
         existing = self._queries.get(key)
         if existing is not None:
             return existing
@@ -240,9 +234,8 @@ class ObservationService:
             noise = f"label_flip:p={self._profile.label_flip_probability}"
             record_z = int(z)
         else:
-            assert width is not None
-            start = max(0, int(x) - width // 2)
-            end = min(self._grid.shape[1], start + width)
+            start = max(0, int(x) - WINDOW_WIDTH // 2)
+            end = min(self._grid.shape[1], start + WINDOW_WIDTH)
             block = add_label_noise(
                 self._grid[:, start:end].copy(),
                 self._profile.label_flip_probability,

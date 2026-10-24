@@ -1240,3 +1240,30 @@ schemas, without mutating the source recipe.
    `round(true_height+N(0,1.0^2))` clipping). `recipe_hash` hashes the recipe
    JSON with the private simulation seed removed, because 9.2 exposes only the
    public hash and 7.1 excludes the seed from the public case.
+
+### P2b fix note
+
+Two review findings from T10/T11 (commit e2ce7c7) were fixed. In
+`src/silicon_csi/cases/observation.py`, `window_scan` and `_request` no longer
+accept a caller-supplied width; every scan now uses `WINDOW_WIDTH` (16), as
+section 7.2 requires. `tests/unit/test_observation.py` calls `window_scan(8)`
+without a width and asserts the returned block has exactly `WINDOW_WIDTH`
+columns and never more than 16. In
+`tests/integration/test_truth_firewall.py`, the diagnostics scan now also
+rejects any referenced name matching `PrivateTruth`, so qualified access such as
+`schema.PrivateTruth` is caught alongside the existing `from ... import
+PrivateTruth` check; a new test feeds that source text to `referenced_names`
+and asserts it is flagged. No schema or golden digest changed.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+585 passed in 1.80s
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+60 files already formatted
+```
