@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import dataclass
 
 from silicon_csi.cases.observation import ObservationService
+from silicon_csi.cases.recipes import recipe_hash
 from silicon_csi.cases.schema import (
     CaseBundle,
     FaultSpec,
@@ -42,15 +41,6 @@ def default_probe_columns(width: int) -> tuple[int, ...]:
     step = max(1, width // 8)
     columns = tuple(range(step, width, step))[:6]
     return columns or (0,)
-
-
-def recipe_hash(recipe: Recipe) -> str:
-    """Return a public hash of the recipe, excluding its private seed."""
-
-    payload = recipe.model_dump(mode="json")
-    payload["simulation"].pop("seed", None)
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def generate_case(

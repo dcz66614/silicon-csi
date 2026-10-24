@@ -152,3 +152,72 @@ def test_replay_cli_writes_real_worlds(
         ]
     )
     assert invalid_hypothesis == 2
+
+
+def test_replay_cli_rejects_recipe_hash_mismatch(
+    recipe: Recipe,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    generated = generate_case(recipe, "CASE-001", 1)
+    save_case(generated.bundle, generated.observations, base=tmp_path)
+    steps = list(recipe.steps)
+    index = next(index for index, step in enumerate(steps) if step.type == "ETCH")
+    steps[index] = steps[index].model_copy(update={"depth": steps[index].depth + 1})
+    other_recipe = recipe.model_copy(update={"steps": tuple(steps)})
+    other_path = tmp_path / "other_recipe.json"
+    other_path.write_text(other_recipe.model_dump_json(indent=2), encoding="utf-8")
+    hypothesis_path = tmp_path / "hypothesis.json"
+    hypothesis_path.write_text(json.dumps({"fault_type": "H0"}), encoding="utf-8")
+
+    code = main(
+        [
+            "replay",
+            "--case-id",
+            "CASE-001",
+            "--hypothesis",
+            str(hypothesis_path),
+            "--base",
+            str(tmp_path),
+            "--recipe",
+            str(other_path),
+            "--out",
+            str(tmp_path / "mismatch"),
+        ]
+    )
+
+    assert code == 2
+    assert "recipe_hash" in capsys.readouterr().err
+
+
+def test_replay_cli_rejects_unhashable_fault_type(
+    recipe: Recipe,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    generated = generate_case(recipe, "CASE-001", 1)
+    save_case(generated.bundle, generated.observations, base=tmp_path)
+    hypothesis_path = tmp_path / "hypothesis.json"
+    hypothesis_path.write_text(
+        json.dumps({"fault_type": ["MASK_SHIFT"], "step_id": "S03"}),
+        encoding="utf-8",
+    )
+
+    code = main(
+        [
+            "replay",
+            "--case-id",
+            "CASE-001",
+            "--hypothesis",
+            str(hypothesis_path),
+            "--base",
+            str(tmp_path),
+            "--recipe",
+            str(RECIPE_PATH),
+            "--out",
+            str(tmp_path / "unhashable"),
+        ]
+    )
+
+    assert code == 2
+    assert capsys.readouterr().err

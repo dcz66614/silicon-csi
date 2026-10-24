@@ -123,7 +123,7 @@ def hypothesis_from_mapping(payload: Mapping[str, Any]) -> Hypothesis:
     fault_type = payload.get("fault_type")
     if fault_type == "H0":
         return Hypothesis(None)
-    if fault_type not in _KNOWN_FAULTS:
+    if not isinstance(fault_type, str) or fault_type not in _KNOWN_FAULTS:
         raise ValueError("hypothesis fault_type is not a known candidate")
     step_id = payload.get("step_id")
     parameters = payload.get("parameters")

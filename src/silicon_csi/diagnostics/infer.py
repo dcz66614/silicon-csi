@@ -22,6 +22,7 @@ from pydantic import Field, field_serializer, field_validator, model_validator
 from scipy.special import logsumexp
 
 from silicon_csi.cases.observation import ObservationRecord, ObservationService
+from silicon_csi.cases.recipes import recipe_hash
 from silicon_csi.cases.schema import SHA256_PATTERN, ObservationProfile, PublicCase, Recipe
 from silicon_csi.config import StrictModel
 from silicon_csi.core.simulator import SimulationResult, simulate
@@ -134,6 +135,8 @@ def _require_same_world(recipe: Recipe, public_case: PublicCase) -> None:
         raise ValueError("public_case must be a PublicCase")
     if public_case.recipe_id != recipe.recipe_id:
         raise ValueError("public case recipe_id does not match the public recipe")
+    if public_case.recipe_hash != recipe_hash(recipe):
+        raise ValueError("public case recipe_hash does not match the public recipe")
     simulation = public_case.simulation
     if (
         simulation.width != recipe.simulation.width

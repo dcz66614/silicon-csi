@@ -11,7 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from silicon_csi.cases.generator import generate_case
-from silicon_csi.cases.recipes import load_recipe
+from silicon_csi.cases.recipes import load_recipe, recipe_hash
 from silicon_csi.cases.schema import ObservationProfile, PrivateTruth, PublicCase, Recipe
 from silicon_csi.cases.storage import load_public_image, save_case
 from silicon_csi.cli import main
@@ -93,7 +93,7 @@ def _public_case(
     return PublicCase(
         case_id=case_id,
         recipe_id=recipe.recipe_id,
-        recipe_hash=VALID_HASH,
+        recipe_hash=recipe_hash(recipe),
         simulation=PublicSimulationConfig(
             width=recipe.simulation.width,
             height=recipe.simulation.height,

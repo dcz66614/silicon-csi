@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from silicon_csi.cases.recipes import load_recipe
+from silicon_csi.cases.recipes import load_recipe, recipe_hash
 from silicon_csi.cases.schema import (
     MASK_SHIFT_VALUES,
     OVERETCH_EXTRA_DEPTHS,
@@ -37,7 +37,6 @@ from silicon_csi.diagnostics.likelihood import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RECIPE_PATH = PROJECT_ROOT / "recipes" / "via_basic_v1.json"
-VALID_HASH = "sha256:" + "ab" * 32
 
 
 @pytest.fixture
@@ -60,7 +59,7 @@ def _public_case(recipe: Recipe, profile: ObservationProfile) -> PublicCase:
     return PublicCase(
         case_id="CASE-UNIT",
         recipe_id=recipe.recipe_id,
-        recipe_hash=VALID_HASH,
+        recipe_hash=recipe_hash(recipe),
         simulation=PublicSimulationConfig(
             width=recipe.simulation.width,
             height=recipe.simulation.height,
