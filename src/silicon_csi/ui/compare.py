@@ -25,6 +25,40 @@ def _show_grid(grid, title: str, key: str) -> None:
     )
 
 
+def render_target_and_observation(case_id: str, recipe_id: str, root: str) -> None:
+    """Nominal final snapshot beside the published observation for one case."""
+
+    recipe_path = recipe_file(recipe_id, root)
+    if not recipe_path.is_file():
+        st.error(f"Recipe file for {recipe_id} is not in recipes/.")
+        return
+
+    result = cached_simulation(str(recipe_path))
+    target = frames_from_result(result)[-1]
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Target**")
+        _show_grid(target, "target", "target-grid")
+    with right:
+        st.markdown("**Public observation**")
+        try:
+            observed = cached_observation(
+                str(case_id), root, public_case_mtime_ns(str(case_id), root)
+            )
+        except (OSError, ValueError) as exc:
+            st.error(f"Public observation could not be read: {exc}")
+            return
+        _show_grid(observed, "observation", "observation-grid")
+        st.caption(
+            f"Target {target.shape[0]}x{target.shape[1]} cells. "
+            f"Public observation {observed.shape[0]}x{observed.shape[1]} cells. "
+            "The grids are not resized."
+        )
+        st.caption(
+            "Materials are named in the colour bar and the hover label, not by colour alone."
+        )
+
+
 def render_compare() -> None:
     """Nominal final snapshot and one public observation, side by side."""
 
@@ -52,29 +86,4 @@ def render_compare() -> None:
         st.session_state.pop("case_id", None)
     case_id = st.selectbox("Public case", ids, key="case_id")
     selected = next(row for row in cases if row["case_id"] == case_id)
-    recipe_path = recipe_file(str(selected["recipe_id"]), REPO_ROOT)
-    if not recipe_path.is_file():
-        st.error(f"Recipe file for {selected['recipe_id']} is not in recipes/.")
-        return
-
-    result = cached_simulation(str(recipe_path))
-    target = frames_from_result(result)[-1]
-    left, right = st.columns(2)
-    with left:
-        st.markdown("**Target**")
-        _show_grid(target, "target", "target-grid")
-    with right:
-        st.markdown("**Public observation**")
-        try:
-            observed = cached_observation(
-                str(case_id), root, public_case_mtime_ns(str(case_id), root)
-            )
-        except (OSError, ValueError) as exc:
-            st.error(f"Public observation could not be read: {exc}")
-            return
-        _show_grid(observed, "observation", "observation-grid")
-        st.caption(
-            f"Target {target.shape[0]}x{target.shape[1]} cells. "
-            f"Public observation {observed.shape[0]}x{observed.shape[1]} cells. "
-            "The grids are not resized."
-        )
+    render_target_and_observation(str(case_id), str(selected["recipe_id"]), root)

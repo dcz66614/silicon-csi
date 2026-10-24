@@ -1872,3 +1872,79 @@ positive summary CASE-901 rejected [] has_MASK_SHIFT False has_master_seed False
 negative summary ValidationError 2
 negative plot ValueError grid contains invalid material codes: [9]
 ```
+
+## P4 / T20 / 2026-10-24
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:**
+   `src/silicon_csi/application.py` opens an investigation, runs one probe
+   through `ObservationService`, ranks with `diagnose`, replays one candidate
+   with `replay_counterfactual`, and calls `grade` / `grade_prediction` only
+   from `reveal_conclusion` after `submit_conclusion`. The probe service is
+   rebuilt the same way the CLI inspect command already rebuilds it.
+   `src/silicon_csi/ui/investigation.py` is the Investigation page. It keeps
+   the open case in `st.session_state` and draws grids with `plot_grid`.
+   The target and public observation at the top call
+   `render_target_and_observation` from `ui/compare.py`. `app.py` adds the
+   page to the sidebar. `tests/unit/test_investigation.py` covers cost,
+   ranking, replay, reveal, and the UI import boundary.
+   `tests/e2e/test_ui_smoke.py` loads a DEV case, requests one probe, submits,
+   and reads the reveal. `tests/unit/test_ui_public.py` now checks UI modules
+   and `app.py`, and allows `application.py` to be the module that calls the
+   scorer. Diagnostics modules were not changed.
+
+2. **Minimal runnable command:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m streamlit run app.py
+   ```
+
+   Run that from the repo root. The page list is Home, Fabrication Timeline,
+   Target vs Observation, and Investigation.
+
+3. **Real test and quality results:** 6 new tests. The full suite was
+   `676 passed in 153.02s (0:02:33)`. `ruff check .` printed
+   `All checks passed!`. `ruff format --check .` printed
+   `80 files already formatted`.
+
+4. **Positive and negative concrete results:** On DEV-001 (seed 1),
+   `rank_candidates` matched `diagnose` with `ranking_equal True`, status
+   `ok`, top candidate `MASK_SHIFT` `S03`. The balance started at
+   `{inspection_budget: 8, remaining: 8, spent: 0}`. One requested
+   `HEIGHT_PROBE` charged `1`, equal to the catalog cost, and the balance
+   became `{remaining: 7, spent: 1}`. The counterfactual fit loss, target
+   error before, target error after, and the three final grids matched an
+   independent `replay_counterfactual`. The unit test counts 3 `simulate`
+   calls for that application replay. `reveal_conclusion` before submit
+   raised `RuntimeError: reveal is refused before submit`. A height probe at
+   `x` equal to the grid width raised `ValueError: probe x must be inside
+   the grid width` and left the balance unchanged.
+
+5. **Deviations from the blueprint:** The counterfactual replay is a section
+   of the Investigation page. T20 asks for that view on the investigation
+   page, so there is no separate sidebar entry. CLI export remains T21 and
+   was not added. Ranking comparison ignores `elapsed_ms` because that field
+   is the wall clock of each call. Golden digests were not changed. TEST was
+   not run.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+676 passed in 153.02s (0:02:33)
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+80 files already formatted
+
+positive ranking_equal True status ok top MASK_SHIFT S03
+positive balance_before {'inspection_budget': 8, 'remaining': 8, 'spent': 0}
+positive charged 1 catalog 1 balance_after {'inspection_budget': 8, 'remaining': 7, 'spent': 1}
+positive fit_equal True before_equal True after_equal True grids True
+negative reveal RuntimeError reveal is refused before submit
+negative probe ValueError probe x must be inside the grid width balance_same True
+```

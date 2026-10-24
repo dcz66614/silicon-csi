@@ -234,14 +234,18 @@ class TestHomeCaseSummaries:
 
 
 class TestUiBoundary:
-    def test_ui_and_application_do_not_import_private_truth(self) -> None:
-        paths = [PROJECT_ROOT / "app.py", SOURCE_ROOT / "application.py", *UI_ROOT.glob("*.py")]
-        assert len(list(UI_ROOT.glob("*.py"))) >= 4
+    def test_ui_modules_do_not_import_private_truth_or_scorer(self) -> None:
+        paths = [PROJECT_ROOT / "app.py", *UI_ROOT.glob("*.py")]
+        names = {path.name for path in paths}
+        assert "investigation.py" in names
+        assert "application.py" not in names
+        assert len(list(UI_ROOT.glob("*.py"))) >= 5
         for path in paths:
-            modules, names = _imports(path)
+            modules, imported = _imports(path)
             assert modules.isdisjoint(FORBIDDEN_MODULES), path.name
-            assert names.isdisjoint(FORBIDDEN_NAMES), path.name
+            assert imported.isdisjoint(FORBIDDEN_NAMES), path.name
             text = path.read_text(encoding="utf-8")
             assert "data/private" not in text
             assert "data\\private" not in text
             assert "evaluation.scorer" not in text
+            assert "PrivateTruth" not in text

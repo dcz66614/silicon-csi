@@ -3,4 +3,5 @@
 HOME = "Home"
 TIMELINE = "Fabrication Timeline"
 COMPARE = "Target vs Observation"
-PAGE_NAMES = (HOME, TIMELINE, COMPARE)
+INVESTIGATION = "Investigation"
+PAGE_NAMES = (HOME, TIMELINE, COMPARE, INVESTIGATION)
