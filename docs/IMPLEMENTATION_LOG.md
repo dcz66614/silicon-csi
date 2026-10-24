@@ -1948,3 +1948,93 @@ positive fit_equal True before_equal True after_equal True grids True
 negative reveal RuntimeError reveal is refused before submit
 negative probe ValueError probe x must be inside the grid width balance_same True
 ```
+
+## P4 / T21 / 2026-10-25
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:**
+   `src/silicon_csi/cli.py` adds `simulate` and `generate` and keeps
+   `dev-batch`, `diagnose`, `inspect`, `replay`, and `benchmark`. Each
+   command writes CSV, JSON, PNG, or Markdown through the existing exporter,
+   simulator, case generator, diagnosis, and replay functions.
+   `src/silicon_csi/reporting/exporter.py` writes the world CSV
+   (`case_id,step_id,x,z,material_code`), the uint8 `.npy`, the Markdown
+   report, and one JSONL event. `src/silicon_csi/evaluation/benchmark.py`
+   adds `run_benchmark` so a DEV config scores the same way VAL already
+   does. `tests/e2e/test_cli_commands.py` runs each command on a DEV case.
+   The new tests are not named `test_cli.py` because
+   `tests/integration/test_cli.py` is already that module name.
+
+2. **Minimal runnable command:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli simulate --recipe recipes/via_basic_v1.json --out data/results/golden
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli generate --seed 42 --difficulty standard --out data/cases
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli benchmark --config configs/bench_dev.yaml --out data/results/dev_report
+   ```
+
+3. **Real test and quality results:** 7 new tests. The full suite was
+   `684 passed in 171.94s (0:02:51)`. `ruff check .` printed
+   `All checks passed!`. `ruff format --check .` printed
+   `82 files already formatted`.
+
+4. **Positive and negative concrete results:** `simulate` on
+   `recipes/via_basic_v1.json` exited 0. `world.csv` header was
+   `case_id,step_id,x,z,material_code`. `report.md` contained
+   `SIMULATED DATA / NOT A REAL MICROGRAPH`. The final grid matched a fresh
+   `simulate()` call, and the printed digest was
+   `sha256:8bedffb65e6d2bab45bfabc809bf54f020b44117f2c0ac89a2dbcfe59afa37f0`.
+   `generate --seed 4 --difficulty standard` exited 0 and wrote `DEV-004`.
+   The public case text did not contain `master_seed`. The private file did.
+   A second `simulate` and a second `generate` each exited 2 with
+   `refusing to overwrite existing output without --overwrite`. A missing
+   recipe exited 2 with `recipe file not found` and did not create the
+   output directory. `--seed -1` exited 2 with
+   `seed must be a DEV seed from 0 to 199`.
+   `benchmark --config configs/bench_test.yaml` exited 2 with
+   `TEST seeds 20000-20099 are not run by this evaluator` and did not
+   create the output directory. On a two-seed DEV config, the CLI
+   `report.json` matched `run_benchmark` after dropping wall-clock fields.
+
+5. **Deviations from the blueprint:** A recipe run has no case id, so the
+   simulate world CSV stores `recipe_id` in `case_id`. The public case PNG
+   stays unwatermarked so material codes still round-trip; preview PNGs and
+   Markdown carry the watermark. Pillow 13 antialiases that footer text, so
+   the file does not contain the exact pixel `(150, 24, 24)`. The footer
+   still has the red watermark ink, which is the same check the golden
+   export test already uses. `inspect` and `diagnose --active` still open
+   private truth through the existing observation rebuild so a probe can be
+   answered. They do not call `evaluation.scorer` and they do not write
+   seed or truth fields. Plain `diagnose` and `replay` do not open the
+   private file. The CLI refuses an existing output unless `--overwrite`.
+   Direct calls to `export_simulation` and the benchmark writer still add a
+   version suffix, which is what their older tests require. A DEV benchmark
+   config may use seeds 0–199. The fixed `dev-batch` set remains seeds
+   0–49. The benchmark `cases.csv` is a score table, not the world-coordinate
+   header. JSONL rows contain the section 9.5 fields; `json.dumps` writes
+   them in sorted key order. The CLI does not call `application.py`,
+   because that module imports the scorer on import. Golden digests were
+   not changed. TEST was not run.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+684 passed in 171.94s (0:02:51)
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+82 files already formatted
+
+positive simulate 0 header case_id,step_id,x,z,material_code watermark True
+positive digest sha256:8bedffb65e6d2bab45bfabc809bf54f020b44117f2c0ac89a2dbcfe59afa37f0
+positive generate 0 case DEV-004 public_master_seed False private_master_seed True
+negative simulate_rerun 2 refusing to overwrite existing output without --overwrite
+negative missing_recipe 2 recipe file not found out_exists False
+negative bad_seed 2 seed must be a DEV seed from 0 to 199
+negative test_benchmark 2 TEST seeds 20000-20099 are not run by this evaluator out_exists False
+```

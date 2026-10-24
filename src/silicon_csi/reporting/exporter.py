@@ -1,9 +1,12 @@
-"""PNG and timeline export for simulation results."""
+"""PNG, CSV, Markdown, and timeline export for simulation results."""
 
 from __future__ import annotations
 
+import csv
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +18,15 @@ from silicon_csi.reporting.plots import WATERMARK, render_grid, render_timeline
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_EXPORT_DIR = PROJECT_ROOT / "data" / "results"
 EXPORT_SCHEMA_VERSION = "1.0"
+WORLD_CSV_COLUMNS = ("case_id", "step_id", "x", "z", "material_code")
+EVENT_FIELDS = (
+    "timestamp_utc",
+    "event_type",
+    "case_id",
+    "sequence_no",
+    "parameters",
+    "result_code",
+)
 
 
 @dataclass(frozen=True)
@@ -119,3 +131,130 @@ def export_simulation(
         timeline_json=json_target,
         final_digest=result.final_digest,
     )
+
+
+def ensure_output_path(path: str | Path, overwrite: bool) -> Path:
+    """Return ``path`` for writing. An existing file needs ``overwrite``."""
+
+    target = Path(path)
+    if target.exists() and not overwrite:
+        raise FileExistsError(f"refusing to overwrite {target} without --overwrite")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def export_world_csv(
+    result: SimulationResult,
+    path: str | Path,
+    case_id: str,
+    *,
+    overwrite: bool = False,
+) -> Path:
+    """Write every snapshot cell as ``case_id,step_id,x,z,material_code``."""
+
+    if not isinstance(result, SimulationResult):
+        raise ValueError("result must be a SimulationResult")
+    if not isinstance(case_id, str):
+        raise ValueError("case_id must be a string")
+    target = ensure_output_path(path, overwrite)
+    with target.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=WORLD_CSV_COLUMNS,
+            lineterminator="\n",
+        )
+        writer.writeheader()
+        for snapshot in result.snapshots:
+            _write_grid_rows(writer, snapshot.grid, case_id, snapshot.step_id)
+    return target
+
+
+def export_uint8_grid(grid: np.ndarray, path: str | Path, *, overwrite: bool = False) -> Path:
+    """Save one material grid as a uint8 ``.npy`` array."""
+
+    array = np.asarray(grid)
+    if array.dtype != np.uint8:
+        raise ValueError("world grid must be uint8")
+    target = ensure_output_path(path, overwrite)
+    np.save(target, np.array(array, copy=True))
+    return target
+
+
+def write_markdown(path: str | Path, title: str, body: str, *, overwrite: bool = False) -> Path:
+    """Write a report whose first line under the title is the simulation watermark."""
+
+    if not isinstance(title, str) or title.strip() == "":
+        raise ValueError("title must be a non-empty string")
+    if not isinstance(body, str):
+        raise ValueError("body must be a string")
+    target = ensure_output_path(path, overwrite)
+    text = f"# {title}\n\n{WATERMARK}\n\n{body.rstrip()}\n"
+    target.write_text(text, encoding="utf-8")
+    return target
+
+
+def write_event_log(
+    path: str | Path,
+    *,
+    event_type: str,
+    case_id: str,
+    parameters: Mapping[str, object],
+    result_code: int,
+    overwrite: bool = False,
+) -> Path:
+    """Write one JSONL event. The row has the section 9.5 log fields."""
+
+    if not isinstance(event_type, str) or event_type == "":
+        raise ValueError("event_type must be a non-empty string")
+    if not isinstance(case_id, str):
+        raise ValueError("case_id must be a string")
+    if isinstance(result_code, bool) or not isinstance(result_code, int):
+        raise ValueError("result_code must be an integer")
+    if not isinstance(parameters, Mapping):
+        raise ValueError("parameters must be a mapping")
+    target = ensure_output_path(path, overwrite)
+    payload = {
+        "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "event_type": event_type,
+        "case_id": case_id,
+        "sequence_no": 1,
+        "parameters": {str(key): _log_value(value) for key, value in parameters.items()},
+        "result_code": result_code,
+    }
+    if tuple(payload) != EVENT_FIELDS:
+        raise RuntimeError("event log fields drifted from the export contract")
+    target.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+    return target
+
+
+def _write_grid_rows(
+    writer: csv.DictWriter,
+    grid: np.ndarray,
+    case_id: str,
+    step_id: str | None,
+) -> None:
+    array = np.asarray(grid)
+    if array.dtype != np.uint8 or array.ndim != 2:
+        raise ValueError("world grid must be a 2D uint8 array")
+    step = "" if step_id is None else step_id
+    rows = (
+        {
+            "case_id": case_id,
+            "step_id": step,
+            "x": x,
+            "z": z,
+            "material_code": int(array[z, x]),
+        }
+        for z, x in np.ndindex(array.shape)
+    )
+    writer.writerows(rows)
+
+
+def _log_value(value: object) -> object:
+    if isinstance(value, str | int | float | bool) or value is None:
+        return value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes):
+        return [_log_value(item) for item in value]
+    raise ValueError("event parameters must be JSON values")

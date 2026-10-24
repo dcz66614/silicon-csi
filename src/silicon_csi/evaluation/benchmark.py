@@ -1,6 +1,8 @@
-"""Batch-generate the fixed DEV cases and score the VAL split.
+"""Batch-generate the fixed DEV cases and score a DEV or VAL config.
 
-VAL is seeds 10000-10099. TEST seeds 20000-20099 are refused.
+The fixed case batch is seeds 0-49. A DEV benchmark config may use seeds
+0-199, which is the blueprint DEV range. VAL is seeds 10000-10099.
+TEST seeds 20000-20099 are refused.
 """
 
 from __future__ import annotations
@@ -39,6 +41,8 @@ DEFAULT_RECIPE_PATH = PROJECT_ROOT / "recipes" / "via_basic_v1.json"
 SUMMARY_RELATIVE_PATH = Path("data") / "results" / "dev_cases_summary.json"
 
 DEV_SEEDS = tuple(range(50))
+DEV_CONFIG_SEED_START = 0
+DEV_CONFIG_SEED_END = 199
 VAL_SEED_START = 10_000
 VAL_SEED_END = 10_099
 TEST_SEED_START = 20_000
@@ -260,29 +264,137 @@ def prepare_val_run(config: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def prepare_dev_run(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the DEV seed list. A TEST profile or TEST seed is an error."""
+
+    profile = config.get("profile")
+    if not isinstance(profile, str):
+        raise ValueError("benchmark config profile must be a string")
+    seeds = config.get("seeds")
+    if not isinstance(seeds, dict) or "start" not in seeds or "end" not in seeds:
+        raise ValueError("benchmark config seeds.start and seeds.end are required")
+    start = seeds["start"]
+    end = seeds["end"]
+    if (
+        isinstance(start, bool)
+        or isinstance(end, bool)
+        or not isinstance(start, int)
+        or not isinstance(end, int)
+    ):
+        raise ValueError("seeds.start and seeds.end must be integers")
+    if end < start:
+        raise ValueError("seeds.end must be greater than or equal to seeds.start")
+    selected = range(start, end + 1)
+    overlaps_test = any(TEST_SEED_START <= seed <= TEST_SEED_END for seed in selected)
+    if profile.casefold() == "test" or overlaps_test:
+        raise ValueError("TEST seeds 20000-20099 are not run by this evaluator")
+    if profile.casefold() != "dev" or start < DEV_CONFIG_SEED_START or end > DEV_CONFIG_SEED_END:
+        raise ValueError("this evaluator only runs DEV seeds 0-199")
+    if config.get("difficulty", "standard") != "standard":
+        raise ValueError("DEV benchmark uses the standard difficulty profile")
+    max_simulations = config.get("max_simulations", 300)
+    if (
+        isinstance(max_simulations, bool)
+        or not isinstance(max_simulations, int)
+        or max_simulations < 1
+    ):
+        raise ValueError("max_simulations must be a positive integer")
+    return {
+        "seeds": tuple(selected),
+        "start": start,
+        "end": end,
+        "max_simulations": max_simulations,
+        "difficulty": "standard",
+    }
+
+
+def run_benchmark(
+    config_path: str | Path,
+    out_dir: str | Path,
+    *,
+    seeds: Sequence[int] | None = None,
+    recipe: Recipe | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Score the split named by ``config``. TEST is refused before any case is built."""
+
+    config = load_bench_config(config_path)
+    profile = config.get("profile")
+    if isinstance(profile, str) and profile.casefold() == "dev":
+        return _run_split_benchmark(
+            out_dir,
+            seeds=seeds,
+            recipe=recipe,
+            overwrite=overwrite,
+            prepared=prepare_dev_run(config),
+            split="DEV",
+            case_id_for=_case_id,
+        )
+    return run_val_benchmark(
+        config_path,
+        out_dir,
+        seeds=seeds,
+        recipe=recipe,
+        overwrite=overwrite,
+    )
+
+
 def run_val_benchmark(
     config_path: str | Path,
     out_dir: str | Path,
     *,
     seeds: Sequence[int] | None = None,
     recipe: Recipe | None = None,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Score Full, B0, and B1 on VAL and write ``report.json``.
 
     ``seeds`` selects a subset of the config range. It cannot name a TEST seed.
     """
 
+    config = load_bench_config(config_path)
+    return _run_split_benchmark(
+        out_dir,
+        seeds=seeds,
+        recipe=recipe,
+        overwrite=overwrite,
+        prepared=prepare_val_run(config),
+        split="VAL",
+        case_id_for=_val_case_id,
+    )
+
+
+def _val_case_id(seed: int) -> str:
+    return f"VAL-{seed}"
+
+
+def _run_split_benchmark(
+    out_dir: str | Path,
+    *,
+    seeds: Sequence[int] | None,
+    recipe: Recipe | None,
+    overwrite: bool,
+    prepared: Mapping[str, Any],
+    split: str,
+    case_id_for: Any,
+) -> dict[str, Any]:
     from silicon_csi.evaluation.scorer import summarize_val
 
-    config = load_bench_config(config_path)
-    prepared = prepare_val_run(config)
-    selected = _selected_seeds(prepared["seeds"], seeds)
+    selected = _selected_seeds(tuple(prepared["seeds"]), seeds)
     effective_recipe = load_recipe(DEFAULT_RECIPE_PATH) if recipe is None else recipe
     started = time.perf_counter()
-    rows = [_run_val_case(effective_recipe, seed, prepared["max_simulations"]) for seed in selected]
+    rows = [
+        _run_val_case(
+            effective_recipe,
+            seed,
+            prepared["max_simulations"],
+            case_id=case_id_for(seed),
+        )
+        for seed in selected
+    ]
     summary = summarize_val(rows)
     summary["schema_version"] = "1.0"
-    summary["split"] = "VAL"
+    summary["split"] = split
     summary["methods"] = ["Full", "B0", "B1"]
     summary["baselines"] = {
         "B0": "prior-weighted draw without replacement; rank 1 is the section 8.6 draw",
@@ -298,7 +410,7 @@ def run_val_benchmark(
     summary["commit"] = _git_commit()
     summary["runtime_environment"] = _runtime_environment()
     summary["wall_clock_s"] = time.perf_counter() - started
-    destination = _write_report(Path(out_dir), summary)
+    destination = _write_report(Path(out_dir), summary, overwrite=overwrite)
     summary["report_path"] = str(destination)
     return summary
 
@@ -321,11 +433,17 @@ def _selected_seeds(config_seeds: tuple[int, ...], seeds: Sequence[int] | None) 
     return tuple(chosen)
 
 
-def _run_val_case(recipe: Recipe, seed: int, max_simulations: int) -> dict[str, Any]:
+def _run_val_case(
+    recipe: Recipe,
+    seed: int,
+    max_simulations: int,
+    case_id: str | None = None,
+) -> dict[str, Any]:
     from silicon_csi.evaluation.scorer import failed_case_row, score_public_run
 
     category = DEV_CATEGORIES[seed % len(DEV_CATEGORIES)]
-    case_id = f"VAL-{seed}"
+    if case_id is None:
+        case_id = _val_case_id(seed)
     try:
         fault = fault_for(seed, category, recipe)
         generated = generate_case(recipe, case_id, seed, fault)
@@ -389,10 +507,10 @@ def _case_flag(grade: dict[str, Any]) -> str:
     return "miss"
 
 
-def _write_report(out_dir: Path, summary: dict[str, Any]) -> Path:
+def _write_report(out_dir: Path, summary: dict[str, Any], *, overwrite: bool = False) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "report.json"
-    if path.exists():
+    if path.exists() and not overwrite:
         counter = 2
         while True:
             candidate = out_dir / f"report-v{counter}.json"
