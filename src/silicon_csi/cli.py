@@ -1,6 +1,6 @@
 """Command-line entry point.
 
-simulate, generate, and benchmark are implemented in T21.
+``benchmark`` scores Full, B0, and B1 on VAL. simulate and generate remain later.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from silicon_csi.diagnostics.counterfactual import (
 )
 from silicon_csi.diagnostics.hypotheses import Hypothesis
 from silicon_csi.diagnostics.infer import PublicObservations, diagnose
-from silicon_csi.evaluation.benchmark import generate_dev_cases
+from silicon_csi.evaluation.benchmark import generate_dev_cases, run_val_benchmark
 
 _PROBES = ("WINDOW_SCAN", "HEIGHT_PROBE", "MATERIAL_PROBE")
 
@@ -90,6 +90,12 @@ def build_parser() -> argparse.ArgumentParser:
     replay_cmd.add_argument("--base", type=Path, default=None)
     replay_cmd.add_argument("--out", type=Path, default=None)
     replay_cmd.add_argument("--overwrite", action="store_true")
+    benchmark_cmd = subparsers.add_parser(
+        "benchmark",
+        help="Score Full, B0, and B1 on a VAL config. TEST is refused.",
+    )
+    benchmark_cmd.add_argument("--config", type=Path, required=True)
+    benchmark_cmd.add_argument("--out", type=Path, required=True)
     return parser
 
 
@@ -112,6 +118,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _inspect_command(args)
     if args.command == "replay":
         return _replay_command(args)
+    if args.command == "benchmark":
+        return _benchmark_command(args)
+    return 0
+
+
+def _benchmark_command(args: argparse.Namespace) -> int:
+    try:
+        summary = run_val_benchmark(args.config, args.out)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 5
+    full = summary["by_method"]["Full"]["Top1"]["rate"]
+    print(f"VAL n_total={summary['n_total']} Full Top1={full}")
     return 0
 
 

@@ -1694,3 +1694,101 @@ $ ruff format --check .
 66 files already formatted
 ```
 
+## P3 / T18 / 2026-10-24
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:** `baselines.py` fills B0 and B1.
+   B0 draws up to three distinct candidates without replacement, with
+   probability proportional to the normalized prior, and does not call
+   `simulate`. Rank 1 is the section 8.6 prior draw. B1 ranks the budgeted
+   hypotheses by `Likelihood.image` only (`negative_log_likelihood` with empty
+   records) and sets `relative_weight` to softmax(-L_img). `confidence.py`
+   computes the case-level bootstrap (B=1000, seed=20261023), top-label Brier,
+   and 10-bin ECE. `scorer.py` is still the only reader of `PrivateTruth`. It
+   grades Full, B0, and B1 and reports Top1, Top3, TypeAcc, StepAcc, ParamMAE,
+   FalseAlarm, InspectCost, Runtime, UncertainRate, Brier, ECE, TargetError,
+   and MetalIoU. `benchmark.py` runs seeds 10_000-10_099 and refuses a TEST
+   profile or any seed in 20_000-20_099 before generating a case. `cli.py`
+   adds `benchmark --config --out`. Tests: `tests/unit/test_baselines.py`,
+   `tests/unit/test_confidence.py`, `tests/unit/test_val_metrics.py`,
+   `tests/integration/test_val_benchmark.py`. `configs/bench_val.yaml` was
+   already the VAL range and was not edited.
+
+2. **Minimal runnable commands:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli benchmark --config configs/bench_val.yaml --out data/results/val_report
+   ```
+
+3. **Real test and quality results:** full suite
+   `660 passed in 144.04s (0:02:24)`. `ruff check .` printed
+   `All checks passed!`. `ruff format --check .` printed
+   `71 files already formatted`.
+
+4. **Positive and negative concrete results:** the VAL command exited 0 and
+   printed `VAL n_total=100 Full Top1=1.0`. The report is
+   `data/results/val_report/report.json` (gitignored). `wall_clock_s` is
+   231.36393889999817. The file records commit
+   `bb91d7e9f35efe79c1581447e9a223b372780aca`, the parent of this T18 commit,
+   because the run happened before the commit. Counts: n_total=100,
+   n_no_fault=20, n_identifiable=0, n_nonidentifiable=0,
+   n_requires_validation=100. n_failed=0 for Full, B0, and B1. TargetError
+   mean 0.007975260416666668 (n=100). MetalIoU mean 0.7824707056127336
+   (n=100). Bootstrap B=1000, seed=20261023, unit=case, 95% CI. The case
+   rows do not contain `true_hypothesis` or `master_seed`.
+
+   | metric | Full | B0 | B1 |
+   | --- | --- | --- | --- |
+   | Top1 | 1.00 (100/100) [1.0, 1.0] | 0.07 (7/100) [0.03, 0.12] | 0.88 (88/100) [0.81, 0.94] |
+   | Top3 | 1.00 (100/100) [1.0, 1.0] | 0.18 (18/100) [0.11, 0.25] | 1.00 (100/100) [1.0, 1.0] |
+   | TypeAcc | 1.00 (100/100) | 0.21 (21/100) | 1.00 (100/100) |
+   | StepAcc | 1.00 (80/80) | 0.3125 (25/80) | 1.00 (80/80) |
+   | ParamMAE | 0.0 (n=80) | 4.2 (n=20) | 0.15 (n=80) |
+   | FalseAlarm | 0/20 = 0.0 | 19/20 = 0.95 | 0/20 = 0.0 |
+   | InspectCost mean/median/p25/p75 | 5.72 / 8.0 / 2.0 / 8.0 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+   | Runtime mean_elapsed_ms | 1209.15497399983 | 0.4770860001372057 | 1081.4027680000072 |
+   | UncertainRate | 0.0 | 0.0 | 0.0 |
+   | Brier | 0.0 | 0.06571483091650562 | 0.06749999999999166 |
+   | ECE | 0.0 | 0.03088168103448278 | 0.015000001424147329 |
+
+   Paired mean of left minus right, n=100, same bootstrap:
+   Full−B0 Top1 0.93 [0.88, 0.97], Top3 0.82 [0.75, 0.89];
+   Full−B1 Top1 0.12 [0.06, 0.19], Top3 0.0 [0.0, 0.0];
+   B1−B0 Top1 0.81 [0.73, 0.88], Top3 0.82 [0.75, 0.89].
+   Active checks beat B1 on Top1, so this run is not the section 8.6 failure
+   case. B1's 12 Top1 misses are parameter mismatches (ParamMAE 0.15 on 80
+   type-and-step matches). B0 Top1 0.07 is near the H0 prior mass 0.10, and
+   B0 false-alarms 19 of 20 no-fault cases. A `configs/bench_test.yaml` run
+   exits 2 and writes nothing. The identifiable subset is n=0 with note
+   `insufficient sample` and null intervals.
+
+5. **Deviations from the blueprint:** B0 keeps two extra draws so Top3 has
+   three distinct candidates. Their loss is the 0-based draw index, not a
+   likelihood. Identifiability is the stored tag. The generator leaves every
+   VAL case at `requires_validation`, so this ticket does not invent
+   identifiable or nonidentifiable labels. No temperature was fit. Brier and
+   ECE use the uncalibrated top-candidate `relative_weight`, because a
+   diagnosis report carries the top three weights and not the full posterior.
+   Failed cases stay in the Top1 denominator and are omitted from Brier and
+   ECE. TargetError and MetalIoU compare the true faulty grid with a nominal
+   simulate of the same case. They are reported once, not per method.
+   `diagnose` still takes `recipe` as a keyword argument. This runner also
+   refuses a DEV profile. `data/results/` stays gitignored, so the 100-case
+   report is on disk and the numbers above are the committed record. Golden
+   digests were not changed. TEST was not run.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+660 passed in 144.04s (0:02:24)
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+71 files already formatted
+```
+
