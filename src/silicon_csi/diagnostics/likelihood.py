@@ -16,7 +16,11 @@ from typing import Any
 
 import numpy as np
 
-from silicon_csi.cases.observation import ObservationRecord, downsample_material_grid
+from silicon_csi.cases.observation import (
+    ObservationRecord,
+    downsample_material_grid,
+    window_column_bounds,
+)
 from silicon_csi.cases.schema import ObservationProfile, ProbeType
 from silicon_csi.core.materials import Material, validate_material_codes
 from silicon_csi.core.simulator import SimulationResult
@@ -29,10 +33,15 @@ _N_WRONG_LABELS = len(Material) - 1
 
 @dataclass(frozen=True)
 class PredictedObservations:
-    """Noise-free public image and column heights for one simulated candidate."""
+    """Noise-free public image, column heights, and optional candidate grid.
+
+    ``grid`` is the candidate's own simulated world. It is how a material probe
+    or window scan is predicted. It is never the hidden case grid.
+    """
 
     image: np.ndarray
     surface: np.ndarray
+    grid: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         validate_material_codes(self.image)
@@ -40,6 +49,14 @@ class PredictedObservations:
             raise ValueError("surface must be a non-empty 1-d height array")
         if self.surface.dtype.kind not in {"i", "u"}:
             raise ValueError("surface heights must be integers")
+        if self.grid is None:
+            return
+        validate_material_codes(self.grid)
+        if self.grid.shape[1] != self.surface.shape[0]:
+            raise ValueError("candidate grid width must match the surface")
+        grid = np.array(self.grid, dtype=np.uint8, copy=True)
+        grid.setflags(write=False)
+        object.__setattr__(self, "grid", grid)
 
     def height_at(self, x: int) -> int:
         index = _probe_x(x, self.surface.shape[0])
@@ -88,7 +105,7 @@ def predict_expected(
     image.setflags(write=False)
     surface = np.array(surface_z(result.final_grid), dtype=np.int64, copy=True)
     surface.setflags(write=False)
-    return PredictedObservations(image=image, surface=surface)
+    return PredictedObservations(image=image, surface=surface, grid=result.final_grid)
 
 
 def negative_log_likelihood(
@@ -153,7 +170,91 @@ def _measurement_nll(
         observed = _height_value(value)
         delta = float(observed - predicted.height_at(x))
         total += (delta * delta) / denominator
+    return total + _extra_probe_nll(predicted, records, profile)
+
+
+def _extra_probe_nll(
+    predicted: PredictedObservations,
+    records: Sequence[ObservationRecord | Mapping[str, Any]],
+    profile: ObservationProfile,
+) -> float:
+    """Categorical term for material probes and window scans.
+
+    Height probes stay on the quadratic measurement term. A prediction with no
+    candidate grid leaves these probes unscored, which keeps a height-only
+    record at the section 8.2 measurement.
+    """
+
+    if predicted.grid is None:
+        return 0.0
+    total = 0.0
+    grid = predicted.grid
+    height, width = grid.shape
+    flip = profile.label_flip_probability
+    for record in records:
+        probe, x, z, value = _probe_fields(record)
+        if probe == "MATERIAL_PROBE":
+            if z is None or x is None or _is_missing(value):
+                continue
+            _require_coordinate(x, width, "material probe x")
+            _require_coordinate(z, height, "material probe z")
+            observed = np.asarray([[_material_code(value)]], dtype=np.uint8)
+            expected = grid[z : z + 1, x : x + 1]
+            total += _label_nll(observed, expected, flip)
+        elif probe == "WINDOW_SCAN":
+            if x is None or _is_missing(value):
+                continue
+            _require_coordinate(x, width, "window scan x")
+            start, end = window_column_bounds(x, width)
+            total += _label_nll(_window_array(value), grid[:, start:end], flip)
     return total
+
+
+def _label_nll(observed: np.ndarray, expected: np.ndarray, flip_probability: float) -> float:
+    if observed.shape != expected.shape:
+        raise ValueError("observed probe shape does not match the candidate prediction")
+    validate_material_codes(observed)
+    p_correct = 1.0 - flip_probability
+    p_wrong = flip_probability / _N_WRONG_LABELS
+    log_correct = math.log(p_correct) if p_correct > 0.0 else -math.inf
+    log_wrong = math.log(p_wrong) if p_wrong > 0.0 else -math.inf
+    match = observed == expected
+    n_match = int(np.count_nonzero(match))
+    n_miss = int(match.size - n_match)
+    return -n_match * log_correct - n_miss * log_wrong
+
+
+def _probe_fields(
+    record: ObservationRecord | Mapping[str, Any],
+) -> tuple[str, int | None, int | None, Any]:
+    probe, x, value = _record_parts(record)
+    if isinstance(record, ObservationRecord):
+        z: object = record.z
+    else:
+        z = record.get("z")
+    if z is not None:
+        z = _probe_x(z, None)
+    return probe, x, z, value
+
+
+def _window_array(value: object) -> np.ndarray:
+    if isinstance(value, bool | int | np.integer | str):
+        raise ValueError("window scan value must be a 2-d material grid")
+    array = np.asarray(value, dtype=np.uint8)
+    if array.ndim != 2 or array.size == 0:
+        raise ValueError("window scan value must be a 2-d material grid")
+    return array
+
+
+def _material_code(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | np.integer):
+        raise ValueError("material probe value must be a material code")
+    return int(value)
+
+
+def _require_coordinate(value: int, limit: int, label: str) -> None:
+    if value < 0 or value >= limit:
+        raise ValueError(f"{label} must be inside the candidate grid")
 
 
 def _height_records(

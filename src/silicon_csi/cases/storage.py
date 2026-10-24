@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -11,7 +13,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from silicon_csi.cases.observation import ObservationService
+from silicon_csi.cases.observation import ObservationRecord, ObservationService
 from silicon_csi.cases.schema import (
     ID_PATTERN,
     CaseBundle,
@@ -23,6 +25,21 @@ from silicon_csi.core.materials import MATERIAL_COLORS
 
 PUBLIC_CASES_DIR = ("data", "cases")
 PRIVATE_DIR = ("data", "private")
+MEASUREMENT_COLUMNS = (
+    "value",
+    "unit",
+    "noise_model",
+    "probe_cost",
+    "probe_type",
+    "x",
+    "z",
+    "query_id",
+)
+_PROBE_UNITS = {
+    "HEIGHT_PROBE": "cell",
+    "MATERIAL_PROBE": "material_code",
+    "WINDOW_SCAN": "material_code",
+}
 
 
 @dataclass(frozen=True)
@@ -105,8 +122,7 @@ def save_case(
     Image.fromarray(palette[observations.image], mode="RGB").save(image_path)
 
     observations_path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [json.dumps(asdict(record), sort_keys=True) for record in observations.observations]
-    observations_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_observation_lines(observations_path, observations.observations)
 
     _write_json(truth_path, truth.model_dump(mode="json"))
     return StoredCase(
@@ -134,6 +150,94 @@ def load_observations(
     case_dir = case_directory(public_case.case_id, base)
     path = _asset_path(case_dir, public_case.published_observations_file)
     return tuple(json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line)
+
+
+def save_observation_history(
+    public_case: PublicCase,
+    records: Sequence[object],
+    base: str | Path | None = None,
+) -> Path:
+    """Rewrite the public observation history. The hidden world is not written."""
+
+    if not isinstance(public_case, PublicCase):
+        raise ValueError("public_case must be a PublicCase")
+    case_dir = case_directory(public_case.case_id, base)
+    path = _asset_path(case_dir, public_case.published_observations_file)
+    _write_observation_lines(path, records)
+    return path
+
+
+def write_measurements_csv(records: Sequence[object], path: str | Path) -> Path:
+    """Write probe rows. Probes without z store an empty z cell, not 0."""
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=MEASUREMENT_COLUMNS, lineterminator="\n")
+        writer.writeheader()
+        for index, record in enumerate(records):
+            writer.writerow(_measurement_row(record, index))
+    return target
+
+
+def _write_observation_lines(path: Path, records: Sequence[object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [_dump_record(record) for record in records]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _dump_record(record: object) -> str:
+    return json.dumps(_jsonable(_record_mapping(record)), sort_keys=True)
+
+
+def _record_mapping(record: object) -> dict[str, Any]:
+    if isinstance(record, ObservationRecord):
+        return asdict(record)
+    if isinstance(record, Mapping):
+        return dict(record)
+    raise TypeError("observation record must be an ObservationRecord or a mapping")
+
+
+def _measurement_row(record: object, index: int) -> dict[str, str]:
+    payload = _record_mapping(record)
+    probe = str(payload["probe"])
+    x = payload.get("x")
+    z = payload.get("z")
+    query_id = payload.get("request_index", index)
+    return {
+        "value": _csv_value(payload.get("value")),
+        "unit": _PROBE_UNITS.get(probe, ""),
+        "noise_model": "" if payload.get("noise") is None else str(payload["noise"]),
+        "probe_cost": str(_csv_int(payload.get("cost", 0))),
+        "probe_type": probe,
+        "x": "" if x is None else str(_csv_int(x)),
+        "z": "" if z is None else str(_csv_int(z)),
+        "query_id": str(_csv_int(query_id)),
+    }
+
+
+def _csv_int(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | np.integer):
+        raise ValueError("measurement field must be an integer")
+    return int(value)
+
+
+def _csv_value(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool) or isinstance(value, int | np.integer):
+        return str(int(value))
+    return json.dumps(_jsonable(value), separators=(",", ":"))
+
+
+def _jsonable(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, tuple | list):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, np.integer):
+        return int(value)
+    return value
 
 
 def load_public_image(public_case: PublicCase, base: str | Path | None = None) -> np.ndarray:

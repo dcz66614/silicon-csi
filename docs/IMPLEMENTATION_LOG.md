@@ -1499,3 +1499,113 @@ mean_elapsed_ms: 1142.2111980000045
 
 UncertainRate now counts only `ambiguous` and `out_of_model` as section 11.3 defines; `undetermined` is excluded. Per the Cd decision (option a), the DEV case generator now draws PARTICLE_BLOCK widths from the section 8.1 diagnosis grid `{2,4,6}` instead of the section 6.6 range 2-7; the hypothesis grid is unchanged. After rerunning `evaluate_dev_diagnosis()` on the 50 DEV cases: Top-1 42/50 = 0.84, Top-3 50/50 = 1.0, PARTICLE_BLOCK Top-1 4/10 and Top-3 10/10, uncertain_rate 0.22 (11/50 ambiguous, 0 out_of_model, 0 undetermined), n_failed 0.
 
+## P3 / T16 / 2026-10-24
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:**
+   `src/silicon_csi/diagnostics/inspection.py` ranks the next probe by
+   `weighted_prediction_disagreement / cost`. Height probes use weighted
+   variance of predicted column heights. A material cell uses `1 - sum p_c^2`.
+   A window scan sums that quantity over its width-16 window, then divides by
+   cost 2. The report field `probe_selection` is the fixed sentence
+   `heuristic: weighted_prediction_disagreement / cost; not exact expected information gain`.
+   `src/silicon_csi/diagnostics/infer.py` runs that ranking inside the check
+   budget when `diagnose` is given an `ObservationService`. Each new
+   observation updates the posterior from cached candidate predictions.
+   An `ambiguous` report carries `suggested_next_check` from the same ranking.
+   `src/silicon_csi/cases/observation.py` adds `request_probe` and
+   `replay_recorded_probes` on the existing service. Invalid positions raise
+   before any charge. A repeated identical query returns the cached record and
+   is not charged again. `src/silicon_csi/cases/storage.py` writes the
+   measurement CSV columns `value,unit,noise_model,probe_cost,probe_type,x,z,query_id`.
+   `z` is empty for probes that have no z. `src/silicon_csi/cli.py` adds
+   `inspect --probe` and `diagnose --active`. `src/silicon_csi/diagnostics/likelihood.py`
+   scores `MATERIAL_PROBE` and `WINDOW_SCAN` when a candidate grid is present.
+   `src/silicon_csi/cases/generator.py` rebuilds the service for the CLI.
+   `src/silicon_csi/evaluation/scorer.py` can rerun the 50 DEV cases with the
+   live service. Tests: `tests/unit/test_inspection.py`,
+   `tests/integration/test_active_probe.py`, and the report-key update in
+   `tests/integration/test_diagnosis_runner.py`.
+
+2. **Minimal runnable commands:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli inspect --case-id CASE-001 --probe HEIGHT_PROBE --x 64 --base <case-root> --recipe recipes/via_basic_v1.json
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli diagnose --case-id CASE-001 --active --base <case-root> --recipe recipes/via_basic_v1.json --out <out-dir>
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -c "from silicon_csi.evaluation.scorer import evaluate_dev_diagnosis; evaluate_dev_diagnosis(active=True)"
+   ```
+
+3. **Real test and quality results:** full suite
+   `634 passed in 162.89s (0:02:42)`. `ruff check .` printed
+   `All checks passed!`. `ruff format --check .` printed
+   `65 files already formatted`.
+
+4. **Positive and negative concrete results:** with weights 0.25 and 0.75, a
+   height column that differs by 10 is chosen as `HEIGHT_PROBE` at that
+   column. Disagreement and score are both 18.75, above the single-cell
+   material score 0.5 and the one-cell window score. A repeated
+   `MATERIAL_PROBE` returns the same record and leaves the remaining budget
+   unchanged. On a coarse 4x4 observation profile the active loop spends a
+   positive cost at most equal to the budget, moves the posterior by more
+   than 1e-3, and repeats the same steps on a second run. Invalid `x` or `z`
+   raises `ValueError` and leaves remaining budget and history length
+   unchanged. A probe after the budget is spent raises `ValueError` matching
+   `budget` and does not increase the charged sum. CLI `inspect` of a new
+   column after the budget is spent exits 3. An `x` outside the grid exits 2.
+   `max_simulations=1` leaves only H0, disagreement is 0, and the loop spends
+   nothing. Active DEV evaluation (`evaluate_dev_diagnosis(active=True)`,
+   seeds 0–49 only) wrote `data/results/dev_diagnosis_active_summary.json`.
+   `n_failed` is 0. Top-1 is 50/50 = 1.0. Top-3 is 50/50 = 1.0. H0 recognition
+   is 10/10 = 1.0. UncertainRate is 0.0 (0 ambiguous, 0 out_of_model, 0
+   undetermined). Every category is 10/10 Top-1 and 10/10 Top-3, including
+   PARTICLE_BLOCK. `mean_probe_cost_spent` is 5.64. `max_probe_cost_spent` is
+   8.0. `mean_elapsed_ms` is 1450.3924620001271.
+
+5. **Deviations from the blueprint:** `diagnose` still takes the public
+   `Recipe` as a keyword argument, as recorded for T14. `PublicCase` still
+   stores `recipe_id` and `recipe_hash` only. `probe_selection` and the extra
+   `suggested_next_check` fields (`cost`, `weighted_prediction_disagreement`,
+   `score`, `score_kind`, `note`) are beyond the section 9.3 example object.
+   The window term is the sum of per-cell `1 - sum p_c^2`, which the blueprint
+   does not name as a formula; the report labels the score a heuristic.
+   Ranking uses the current top 3 candidates. Cost-0 public height
+   publications stay outside the charged-query cache, matching the T11 test;
+   the selector still skips those keys. `inspect` and `diagnose --active`
+   rebuild the hidden world in the CLI, then only `ObservationService` holds
+   the grid. The diagnostics package does not import `PrivateTruth`,
+   `generator`, or `load_private_truth`. Categorical negative log likelihood
+   for material and window probes is applied only when a candidate grid is
+   present. Columns and cells where every ranked candidate agrees score 0, so
+   floating-point dust cannot buy a window. Golden digests were not changed.
+   TEST was not run. `data/results/` stays gitignored.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+634 passed in 162.89s (0:02:42)
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+65 files already formatted
+```
+
+DEV summary from `evaluate_dev_diagnosis(active=True)`:
+
+```text
+n_total: 50
+n_failed: 0
+top1: 1.0 (50/50)
+top3: 1.0 (50/50)
+h0_recognition: 1.0 (10/10)
+uncertain_rate: 0.0 (0/50 ambiguous, 0 out_of_model, 0 undetermined)
+mean_probe_cost_spent: 5.64
+max_probe_cost_spent: 8.0
+mean_elapsed_ms: 1450.3924620001271
+PARTICLE_BLOCK top1/top3: 10/10 and 10/10
+```
+

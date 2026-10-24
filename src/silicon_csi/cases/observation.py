@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypeAlias
 
@@ -19,6 +20,14 @@ PROBE_COSTS: dict[ProbeType, int] = {
 WINDOW_WIDTH = 16
 
 ProbeValue: TypeAlias = int | tuple[tuple[int, ...], ...]
+
+
+def window_column_bounds(x: int, width: int) -> tuple[int, int]:
+    """Return the inclusive-exclusive columns of a width-16 window centered at ``x``."""
+
+    start = max(0, int(x) - WINDOW_WIDTH // 2)
+    end = min(int(width), start + WINDOW_WIDTH)
+    return start, end
 
 
 @dataclass(frozen=True)
@@ -188,6 +197,23 @@ class ObservationService:
     def window_scan(self, x_center: int) -> ObservationRecord:
         return self._request("WINDOW_SCAN", x=x_center, z=None)
 
+    def request_probe(self, probe: ProbeType, x: int, z: int | None = None) -> ObservationRecord:
+        """Run one allowed probe. Invalid positions raise before the budget changes."""
+
+        if probe == "HEIGHT_PROBE":
+            if z is not None:
+                raise ValueError("HEIGHT_PROBE does not take z")
+            return self.height_probe(x)
+        if probe == "MATERIAL_PROBE":
+            if z is None:
+                raise ValueError("MATERIAL_PROBE requires z")
+            return self.material_probe(x, z)
+        if probe == "WINDOW_SCAN":
+            if z is not None:
+                raise ValueError("WINDOW_SCAN does not take z")
+            return self.window_scan(x)
+        raise ValueError(f"probe {probe} is not allowed for this case")
+
     def _request(
         self,
         probe: ProbeType,
@@ -234,8 +260,7 @@ class ObservationService:
             noise = f"label_flip:p={self._profile.label_flip_probability}"
             record_z = int(z)
         else:
-            start = max(0, int(x) - WINDOW_WIDTH // 2)
-            end = min(self._grid.shape[1], start + WINDOW_WIDTH)
+            start, end = window_column_bounds(int(x), self._grid.shape[1])
             block = add_label_noise(
                 self._grid[:, start:end].copy(),
                 self._profile.label_flip_probability,
@@ -258,3 +283,43 @@ class ObservationService:
         self._spent += cost
         self._queries[key] = record
         return record
+
+
+def replay_recorded_probes(service: ObservationService, records: Sequence[object]) -> None:
+    """Re-issue already charged probes so a rebuilt service restores cache and budget.
+
+    Cost-0 publications are produced by the constructor. Replaying them would
+    charge a second measurement. Charged probes are requested in file order.
+    """
+
+    if not isinstance(service, ObservationService):
+        raise ValueError("observations must be an ObservationService")
+    for record in records:
+        probe, x, z, cost = _recorded_probe(record)
+        if cost <= 0:
+            continue
+        service.request_probe(probe, x, z)
+
+
+def _recorded_probe(record: object) -> tuple[ProbeType, int, int | None, int]:
+    if isinstance(record, ObservationRecord):
+        probe: object = record.probe
+        x: object = record.x
+        z: object = record.z
+        cost: object = record.cost
+    elif isinstance(record, Mapping):
+        probe = record.get("probe")
+        x = record.get("x")
+        z = record.get("z")
+        cost = record.get("cost", 0)
+    else:
+        raise TypeError("observation record must be an ObservationRecord or a mapping")
+    if not isinstance(probe, str) or probe not in PROBE_COSTS:
+        raise ValueError(f"probe {probe} is not allowed for this case")
+    if isinstance(x, bool) or not isinstance(x, int | np.integer):
+        raise ValueError("probe x must be an integer")
+    if z is not None and (isinstance(z, bool) or not isinstance(z, int | np.integer)):
+        raise ValueError("probe z must be an integer")
+    if isinstance(cost, bool) or not isinstance(cost, int | np.integer) or int(cost) < 0:
+        raise ValueError("probe cost must be a non-negative integer")
+    return probe, int(x), None if z is None else int(z), int(cost)

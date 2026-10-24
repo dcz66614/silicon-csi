@@ -22,6 +22,7 @@ from silicon_csi.diagnostics.infer import (
     TopCandidate,
     diagnose,
 )
+from silicon_csi.diagnostics.inspection import PROBE_SELECTION
 from silicon_csi.evaluation.benchmark import (
     DEFAULT_RECIPE_PATH,
     DEV_CATEGORIES,
@@ -77,10 +78,12 @@ def evaluate_dev_diagnosis(
     base: str | Path | None = None,
     *,
     recipe: Recipe | None = None,
+    active: bool = False,
 ) -> dict[str, Any]:
     """Run the public runner on the 50 DEV cases and write the scored summary.
 
-    Diagnosis sees only the public case and the public observations. Truth is
+    Diagnosis sees only the public case, the public observations, and, when
+    ``active`` is set, probe results from ``ObservationService``. Truth is
     read here, after the report exists. TEST is not touched.
     """
 
@@ -99,15 +102,32 @@ def evaluate_dev_diagnosis(
                 image=generated.observations.image,
                 records=generated.observations.observations,
             )
-            report = diagnose(public_case, observations, recipe=effective_recipe)
+            report = diagnose(
+                public_case,
+                observations,
+                recipe=effective_recipe,
+                service=generated.observations if active else None,
+            )
             graded = grade(report, generated.bundle.private_truth)
         except Exception as exc:
             rows.append(_failed_row(case_id, seed, category, exc))
             continue
-        rows.append(_row(seed, category, report, graded))
+        rows.append(_row(seed, category, report, graded, include_probe_cost=active))
 
     summary = _summary(rows)
-    path = root / SUMMARY_RELATIVE_PATH
+    if active:
+        costs = [
+            float(row["probe_cost_spent"])
+            for row in rows
+            if row.get("probe_cost_spent") is not None
+        ]
+        summary["active_probing"] = True
+        summary["probe_selection"] = PROBE_SELECTION
+        summary["mean_probe_cost_spent"] = (sum(costs) / len(costs)) if costs else None
+        summary["max_probe_cost_spent"] = max(costs) if costs else None
+        path = root / "data" / "results" / "dev_diagnosis_active_summary.json"
+    else:
+        path = root / SUMMARY_RELATIVE_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return summary
@@ -146,8 +166,15 @@ def _failed_row(case_id: str, seed: int, category: str, exc: Exception) -> dict[
     }
 
 
-def _row(seed: int, category: str, report: DiagnosisReport, graded: GradeReport) -> dict[str, Any]:
-    return {
+def _row(
+    seed: int,
+    category: str,
+    report: DiagnosisReport,
+    graded: GradeReport,
+    *,
+    include_probe_cost: bool = False,
+) -> dict[str, Any]:
+    payload = {
         "ambiguous": report.ambiguous,
         "case_id": report.case_id,
         "category": category,
@@ -163,6 +190,9 @@ def _row(seed: int, category: str, report: DiagnosisReport, graded: GradeReport)
         "top3_hit": graded.top3_hit,
         "uncertain": graded.uncertain,
     }
+    if include_probe_cost:
+        payload["probe_cost_spent"] = report.probe_cost_spent
+    return payload
 
 
 def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:

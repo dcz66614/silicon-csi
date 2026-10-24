@@ -37,6 +37,7 @@ REPORT_KEYS = {
     "evaluated_hypotheses",
     "model_name",
     "probe_cost_spent",
+    "probe_selection",
     "schema_version",
     "search_truncated",
     "simulator_digest",
@@ -160,6 +161,8 @@ def test_top3_is_ranked_structured_and_weights_are_normalised(recipe: Recipe) ->
     assert report.evaluated_hypotheses == len(posterior.scores)
     assert report.simulator_digest.startswith("sha256:")
     assert report.probe_cost_spent == 0
+    assert report.probe_selection.startswith("heuristic:")
+    assert "not exact expected information gain" in report.probe_selection
 
 
 def test_repeated_runs_keep_the_same_ranking(recipe: Recipe) -> None:
@@ -211,8 +214,13 @@ def test_ambiguous_when_top_candidates_are_near_equivalent(recipe: Recipe) -> No
     assert report.status == "ok"
     assert report.ambiguous is True
     assert report.suggested_next_check is not None
-    assert report.suggested_next_check.probe in {"WINDOW_SCAN", "HEIGHT_PROBE", "MATERIAL_PROBE"}
-    assert 0 <= report.suggested_next_check.x < recipe.simulation.width
+    check = report.suggested_next_check
+    assert check.probe in {"WINDOW_SCAN", "HEIGHT_PROBE", "MATERIAL_PROBE"}
+    assert 0 <= check.x < recipe.simulation.width
+    assert check.score_kind == "heuristic"
+    assert check.note == report.probe_selection
+    assert "not exact expected information gain" in check.note
+    assert check.score == pytest.approx(check.weighted_prediction_disagreement / check.cost)
     group_ids = {
         _identity(
             "H0" if hypothesis.fault is None else hypothesis.fault.fault_type,

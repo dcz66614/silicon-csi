@@ -21,14 +21,21 @@ import numpy as np
 from pydantic import Field, field_serializer, field_validator, model_validator
 from scipy.special import logsumexp
 
-from silicon_csi.cases.observation import ObservationRecord
+from silicon_csi.cases.observation import PROBE_COSTS, ObservationRecord, ObservationService
 from silicon_csi.cases.schema import SHA256_PATTERN, ObservationProfile, PublicCase, Recipe
 from silicon_csi.config import StrictModel
 from silicon_csi.core.simulator import SimulationResult, simulate
 from silicon_csi.diagnostics.hypotheses import (
     DEFAULT_MAX_SIMULATIONS,
     Hypothesis,
+    HypothesisSpace,
     enumerate_hypotheses,
+)
+from silicon_csi.diagnostics.inspection import (
+    PROBE_SELECTION,
+    ProbeScore,
+    recorded_query_keys,
+    select_probe,
 )
 from silicon_csi.diagnostics.likelihood import (
     PredictedObservations,
@@ -110,43 +117,13 @@ def evaluate_posterior(
     space = enumerate_hypotheses(recipe, max_simulations=max_simulations)
     if not space.hypotheses:
         raise ValueError("simulation budget left no hypotheses to score")
-
-    profile = public_case.observation_profile
-    log_likelihoods: list[float] = []
-    terms: list[tuple[float, float, float]] = []
-    for hypothesis, prior in zip(space.hypotheses, space.priors, strict=True):
-        result = simulate(recipe, overrides=hypothesis.fault)
-        predicted = predict_expected(result, profile)
-        fit = negative_log_likelihood(predicted, image, records, profile, prior=prior)
-        log_likelihoods.append(fit.log_likelihood)
-        terms.append((fit.negative_log_likelihood, fit.loss, fit.log_likelihood))
-
-    weights = posterior_weights(space.priors, log_likelihoods)
-    scores = tuple(
-        ScoredHypothesis(
-            hypothesis=hypothesis,
-            prior=prior,
-            negative_log_likelihood=negative_log_likelihood_value,
-            loss=loss,
-            log_likelihood=log_likelihood,
-            posterior=float(posterior),
-        )
-        for hypothesis, prior, (
-            negative_log_likelihood_value,
-            loss,
-            log_likelihood,
-        ), posterior in zip(
-            space.hypotheses,
-            space.priors,
-            terms,
-            weights,
-            strict=True,
-        )
-    )
-    return PosteriorResult(
-        scores=scores,
-        search_truncated=space.search_truncated,
-        enumerated_count=space.enumerated_count,
+    predictions, _digests = _simulate_candidates(recipe, space, public_case.observation_profile)
+    return _posterior_from_predictions(
+        space,
+        predictions,
+        image,
+        records,
+        public_case.observation_profile,
     )
 
 
@@ -183,11 +160,16 @@ class PublicObservations:
 
 
 class SuggestedCheck(StrictModel):
-    """One next probe to show when two candidates are near-equivalent."""
+    """One next probe. Its score is the disagreement/cost heuristic."""
 
     probe: ProbeName
     x: int = Field(ge=0)
     z: int | None = None
+    cost: int = Field(default=1, ge=1)
+    weighted_prediction_disagreement: float = Field(default=0.0, ge=0.0)
+    score: float = Field(default=0.0, ge=0.0)
+    score_kind: Literal["heuristic"] = "heuristic"
+    note: str = PROBE_SELECTION
 
     @field_validator("x", "z")
     @classmethod
@@ -195,6 +177,22 @@ class SuggestedCheck(StrictModel):
         if isinstance(value, bool):
             raise ValueError("probe coordinates must be integers")
         return value
+
+    @field_validator("weighted_prediction_disagreement", "score")
+    @classmethod
+    def _finite_score(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("probe score must be finite")
+        return value
+
+    @model_validator(mode="after")
+    def _heuristic_score(self) -> SuggestedCheck:
+        if self.note != PROBE_SELECTION:
+            raise ValueError("suggested check must name the disagreement/cost heuristic")
+        expected = self.weighted_prediction_disagreement / self.cost
+        if abs(self.score - expected) > 1e-9:
+            raise ValueError("score must equal weighted_prediction_disagreement / cost")
+        return self
 
 
 class TopCandidate(StrictModel):
@@ -237,9 +235,20 @@ class DiagnosisReport(StrictModel):
     top_candidates: tuple[TopCandidate, ...] = Field(min_length=1, max_length=3)
     ambiguous: bool
     suggested_next_check: SuggestedCheck | None = None
+    probe_selection: str = PROBE_SELECTION
     probe_cost_spent: int = Field(ge=0)
     elapsed_ms: float = Field(ge=0.0)
     simulator_digest: str
+
+    @field_validator("probe_selection")
+    @classmethod
+    def _probe_selection(cls, value: str) -> str:
+        if value != PROBE_SELECTION:
+            raise ValueError(
+                "probe_selection must name the disagreement/cost heuristic, "
+                "not exact expected information gain"
+            )
+        return value
 
     @field_validator("simulator_digest")
     @classmethod
@@ -273,34 +282,88 @@ class DiagnosisReport(StrictModel):
         return self
 
 
+@dataclass(frozen=True)
+class ActiveProbeStep:
+    """One probe the active loop actually requested."""
+
+    probe: ProbeName
+    x: int
+    z: int | None
+    cost: int
+    charged: int
+    remaining_before: int
+    weighted_prediction_disagreement: float
+    score: float
+    score_kind: str
+    note: str
+
+
+@dataclass(frozen=True)
+class ActiveInspection:
+    """Public observations after the budgeted loop, and the posterior they imply."""
+
+    observations: PublicObservations
+    steps: tuple[ActiveProbeStep, ...]
+    posterior: PosteriorResult
+    predictions: tuple[PredictedObservations, ...]
+    digests: tuple[str, ...]
+
+
 def diagnose(
     public_case: PublicCase,
     observations: PublicObservations,
     max_simulations: int = DEFAULT_MAX_SIMULATIONS,
     *,
     recipe: Recipe,
+    service: ObservationService | None = None,
 ) -> DiagnosisReport:
     """Rank public hypotheses and return a Top-3 report.
 
     ``recipe`` is passed separately because a ``PublicCase`` stores ``recipe_id``
     and ``recipe_hash``, not the recipe body. The hidden world is not an input.
+    When ``service`` is passed, probes are bought from that service until the
+    check budget cannot pay for another disagreeing probe, and the posterior
+    is updated after each observation.
     """
 
     if not isinstance(observations, PublicObservations):
         raise ValueError("observations must be PublicObservations")
 
     started = time.perf_counter()
-    posterior = evaluate_posterior(
-        recipe,
-        public_case,
-        observations.image,
-        observations.records,
-        max_simulations=max_simulations,
-    )
+    cached_predictions: tuple[PredictedObservations, ...] | None = None
+    cached_digests: tuple[str, ...] | None = None
+    if service is None:
+        posterior = evaluate_posterior(
+            recipe,
+            public_case,
+            observations.image,
+            observations.records,
+            max_simulations=max_simulations,
+        )
+    else:
+        active = run_active_inspection(
+            recipe,
+            public_case,
+            observations,
+            service,
+            max_simulations=max_simulations,
+        )
+        observations = active.observations
+        posterior = active.posterior
+        cached_predictions = active.predictions
+        cached_digests = active.digests
+
     ranked = sorted(enumerate(posterior.scores), key=lambda item: (item[1].loss, item[0]))
-    top_scores = [score for _, score in ranked[:3]]
+    top_ranked = ranked[:3]
+    top_scores = [score for _, score in top_ranked]
     profile = public_case.observation_profile
-    simulated = [_resimulate(recipe, score.hypothesis, profile) for score in top_scores]
+    if cached_predictions is None or cached_digests is None:
+        simulated = [_resimulate(recipe, score.hypothesis, profile) for score in top_scores]
+        top_predictions = [predicted for _, predicted in simulated]
+        digest = simulated[0][0].final_digest
+    else:
+        top_predictions = [cached_predictions[index] for index, _ in top_ranked]
+        digest = cached_digests[top_ranked[0][0]]
 
     best_nll = min(score.negative_log_likelihood for score in posterior.scores)
     if _best_fit_is_implausible(best_nll, observations.image.size, profile):
@@ -315,12 +378,17 @@ def diagnose(
 
     suggestion = None
     if ambiguous:
-        suggestion = _suggest_next_check(recipe, profile, simulated[0][1], simulated[1][1])
+        suggestion = _suggest_next_check(
+            public_case,
+            observations,
+            top_scores,
+            top_predictions,
+        )
 
     candidates = tuple(
         _top_candidate(rank, score, predicted, observations, profile)
-        for rank, (score, (_, predicted)) in enumerate(
-            zip(top_scores, simulated, strict=True), start=1
+        for rank, (score, predicted) in enumerate(
+            zip(top_scores, top_predictions, strict=True), start=1
         )
     )
     elapsed_ms = (time.perf_counter() - started) * 1000.0
@@ -334,7 +402,98 @@ def diagnose(
         suggested_next_check=suggestion,
         probe_cost_spent=_probe_cost(observations.records),
         elapsed_ms=elapsed_ms,
-        simulator_digest=simulated[0][0].final_digest,
+        simulator_digest=digest,
+    )
+
+
+def run_active_inspection(
+    recipe: Recipe,
+    public_case: PublicCase,
+    observations: PublicObservations,
+    service: ObservationService,
+    *,
+    max_simulations: int = DEFAULT_MAX_SIMULATIONS,
+) -> ActiveInspection:
+    """Spend the check budget on the current best heuristic probe.
+
+    Candidate worlds are simulated once. Each accepted observation is appended
+    to the public history and the posterior is recomputed from those records.
+    The service is the only object that reads the hidden world.
+    """
+
+    if not isinstance(observations, PublicObservations):
+        raise ValueError("observations must be PublicObservations")
+    if not isinstance(service, ObservationService):
+        raise ValueError("probes must go through an ObservationService")
+    _require_same_world(recipe, public_case)
+    if not np.array_equal(observations.image, service.image):
+        raise ValueError("public image does not match the ObservationService image")
+    if len(observations.records) != len(service.observations):
+        raise ValueError("public observations and ObservationService history differ")
+
+    space = enumerate_hypotheses(recipe, max_simulations=max_simulations)
+    if not space.hypotheses:
+        raise ValueError("simulation budget left no hypotheses to score")
+    profile = public_case.observation_profile
+    predictions, digests = _simulate_candidates(recipe, space, profile)
+    records = list(observations.records)
+    queried = recorded_query_keys(records)
+    steps: list[ActiveProbeStep] = []
+    posterior = _posterior_from_predictions(
+        space, predictions, observations.image, records, profile
+    )
+    step_limit = public_case.inspection_budget + 1
+
+    while len(steps) < step_limit:
+        choice = _choice_from_posterior(
+            posterior,
+            predictions,
+            public_case,
+            queried,
+            service.remaining_budget,
+        )
+        if choice is None or choice.weighted_prediction_disagreement <= 0.0:
+            break
+        if choice.query.cost > service.remaining_budget:
+            break
+        remaining_before = service.remaining_budget
+        before_count = len(service.observations)
+        record = service.request_probe(choice.query.probe, choice.query.x, choice.query.z)
+        charged = remaining_before - service.remaining_budget
+        if charged < 0 or service.remaining_budget < 0 or charged > remaining_before:
+            raise RuntimeError("active probing exceeded the inspection budget")
+        queried.add(choice.query.key)
+        if len(service.observations) == before_count:
+            break
+        records.append(record)
+        steps.append(
+            ActiveProbeStep(
+                probe=choice.query.probe,
+                x=choice.query.x,
+                z=choice.query.z,
+                cost=choice.query.cost,
+                charged=charged,
+                remaining_before=remaining_before,
+                weighted_prediction_disagreement=choice.weighted_prediction_disagreement,
+                score=choice.score,
+                score_kind=choice.score_kind,
+                note=choice.note,
+            )
+        )
+        posterior = _posterior_from_predictions(
+            space, predictions, observations.image, records, profile
+        )
+
+    spent = sum(step.charged for step in steps)
+    if spent > public_case.inspection_budget or service.remaining_budget < 0:
+        raise RuntimeError("active probing exceeded the inspection budget")
+    updated = PublicObservations(image=observations.image, records=tuple(records))
+    return ActiveInspection(
+        observations=updated,
+        steps=tuple(steps),
+        posterior=posterior,
+        predictions=predictions,
+        digests=digests,
     )
 
 
@@ -449,32 +608,116 @@ def _low_evidence(observations: PublicObservations) -> bool:
 
 
 def _suggest_next_check(
-    recipe: Recipe,
-    profile: ObservationProfile,
-    first: PredictedObservations,
-    second: PredictedObservations,
+    public_case: PublicCase,
+    observations: PublicObservations,
+    top_scores: Sequence[ScoredHypothesis],
+    top_predictions: Sequence[PredictedObservations],
 ) -> SuggestedCheck:
-    difference = np.abs(first.surface.astype(np.int64) - second.surface.astype(np.int64))
-    if int(difference.max()) > 0:
-        return SuggestedCheck(probe="HEIGHT_PROBE", x=int(np.argmax(difference)))
+    remaining = public_case.inspection_budget - _probe_cost(observations.records)
+    choice = select_probe(
+        top_predictions,
+        [score.posterior for score in top_scores],
+        width=public_case.simulation.width,
+        height=public_case.simulation.height,
+        allowed_probes=public_case.allowed_probes,
+        remaining_budget=remaining if remaining > 0 else None,
+        queried=tuple(recorded_query_keys(observations.records)),
+    )
+    if choice is None:
+        return SuggestedCheck(probe="HEIGHT_PROBE", x=0, z=None, cost=PROBE_COSTS["HEIGHT_PROBE"])
+    return _check_from_score(choice)
 
-    mismatch = first.image != second.image
-    if bool(np.any(mismatch)):
-        column = int(np.argmax(mismatch.sum(axis=0)))
-        width = int(first.surface.shape[0])
-        edges = np.linspace(0, width, int(first.image.shape[1]) + 1, dtype=int)
-        x = int(edges[column])
-        if x >= width:
-            x = width - 1
-        return SuggestedCheck(probe="WINDOW_SCAN", x=x)
 
-    probed = set(profile.public_height_probe_x)
-    width = recipe.simulation.width
-    for offset in range(width):
-        x = (width // 2 + offset) % width
-        if x not in probed:
-            return SuggestedCheck(probe="HEIGHT_PROBE", x=x)
-    return SuggestedCheck(probe="HEIGHT_PROBE", x=0)
+def _check_from_score(choice: ProbeScore) -> SuggestedCheck:
+    return SuggestedCheck(
+        probe=choice.query.probe,
+        x=choice.query.x,
+        z=choice.query.z,
+        cost=choice.query.cost,
+        weighted_prediction_disagreement=choice.weighted_prediction_disagreement,
+        score=choice.score,
+        score_kind="heuristic",
+        note=choice.note,
+    )
+
+
+def _choice_from_posterior(
+    posterior: PosteriorResult,
+    predictions: Sequence[PredictedObservations],
+    public_case: PublicCase,
+    queried: set[tuple[str, int, int | None]],
+    remaining_budget: int,
+) -> ProbeScore | None:
+    ranked = sorted(enumerate(posterior.scores), key=lambda item: (item[1].loss, item[0]))
+    top = ranked[:3]
+    return select_probe(
+        [predictions[index] for index, _ in top],
+        [score.posterior for _, score in top],
+        width=public_case.simulation.width,
+        height=public_case.simulation.height,
+        allowed_probes=public_case.allowed_probes,
+        remaining_budget=remaining_budget,
+        queried=tuple(queried),
+    )
+
+
+def _simulate_candidates(
+    recipe: Recipe,
+    space: HypothesisSpace,
+    profile: ObservationProfile,
+) -> tuple[tuple[PredictedObservations, ...], tuple[str, ...]]:
+    predictions: list[PredictedObservations] = []
+    digests: list[str] = []
+    for hypothesis in space.hypotheses:
+        result = simulate(recipe, overrides=hypothesis.fault)
+        predictions.append(predict_expected(result, profile))
+        digests.append(result.final_digest)
+    return tuple(predictions), tuple(digests)
+
+
+def _posterior_from_predictions(
+    space: HypothesisSpace,
+    predictions: Sequence[PredictedObservations],
+    image: np.ndarray,
+    records: Sequence[ObservationRecord | Mapping[str, Any]],
+    profile: ObservationProfile,
+) -> PosteriorResult:
+    if len(predictions) != len(space.hypotheses):
+        raise ValueError("each hypothesis needs one prediction")
+    log_likelihoods: list[float] = []
+    terms: list[tuple[float, float, float]] = []
+    for predicted, prior in zip(predictions, space.priors, strict=True):
+        fit = negative_log_likelihood(predicted, image, records, profile, prior=prior)
+        log_likelihoods.append(fit.log_likelihood)
+        terms.append((fit.negative_log_likelihood, fit.loss, fit.log_likelihood))
+
+    weights = posterior_weights(space.priors, log_likelihoods)
+    scores = tuple(
+        ScoredHypothesis(
+            hypothesis=hypothesis,
+            prior=prior,
+            negative_log_likelihood=negative_log_likelihood_value,
+            loss=loss,
+            log_likelihood=log_likelihood,
+            posterior=float(posterior),
+        )
+        for hypothesis, prior, (
+            negative_log_likelihood_value,
+            loss,
+            log_likelihood,
+        ), posterior in zip(
+            space.hypotheses,
+            space.priors,
+            terms,
+            weights,
+            strict=True,
+        )
+    )
+    return PosteriorResult(
+        scores=scores,
+        search_truncated=space.search_truncated,
+        enumerated_count=space.enumerated_count,
+    )
 
 
 def _height_values(records: Sequence[object]) -> list[tuple[int, int]]:

@@ -112,3 +112,35 @@ def generate_case(
         create_rng_streams(master_seed).observation,
     )
     return GeneratedCase(bundle=bundle, observations=observations)
+
+
+def rebuild_observation_service(
+    recipe: Recipe,
+    public_case: PublicCase,
+    private_truth: PrivateTruth,
+) -> ObservationService:
+    """Open the hidden world again so a later probe can go through ObservationService.
+
+    Diagnostics does not call this. The CLI does, after a case has been saved
+    and the original service is gone. Only the returned service holds the grid.
+    """
+
+    if not isinstance(recipe, Recipe):
+        raise ValueError("recipe must be a validated Recipe")
+    if not isinstance(public_case, PublicCase):
+        raise ValueError("public_case must be a PublicCase")
+    if not isinstance(private_truth, PrivateTruth):
+        raise ValueError("private_truth must be a PrivateTruth")
+    if public_case.case_id != private_truth.case_id:
+        raise ValueError("public case and private truth must share a case_id")
+    if public_case.recipe_id != recipe.recipe_id:
+        raise ValueError("public case recipe_id does not match the recipe")
+
+    result = simulate(recipe, overrides=private_truth.true_hypothesis)
+    return ObservationService(
+        result.final_grid,
+        public_case.observation_profile,
+        public_case.inspection_budget,
+        public_case.allowed_probes,
+        create_rng_streams(private_truth.master_seed).observation,
+    )
