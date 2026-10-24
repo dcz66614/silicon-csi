@@ -17,10 +17,12 @@ from silicon_csi.cases.storage import load_public_image, save_case
 from silicon_csi.cli import main
 from silicon_csi.config import PublicSimulationConfig
 from silicon_csi.core.simulator import simulate
-from silicon_csi.diagnostics.hypotheses import enumerate_hypotheses
+from silicon_csi.diagnostics.hypotheses import Hypothesis, enumerate_hypotheses
 from silicon_csi.diagnostics.infer import (
     DiagnosisReport,
     PublicObservations,
+    ScoredHypothesis,
+    _suggest_next_check,
     diagnose,
     evaluate_posterior,
 )
@@ -80,7 +82,14 @@ def _profile(**overrides: object) -> ObservationProfile:
     return ObservationProfile.model_validate(payload)
 
 
-def _public_case(recipe: Recipe, profile: ObservationProfile, case_id: str) -> PublicCase:
+def _public_case(
+    recipe: Recipe,
+    profile: ObservationProfile,
+    case_id: str,
+    *,
+    inspection_budget: int = 8,
+    allowed_probes: tuple[str, ...] = ("WINDOW_SCAN", "HEIGHT_PROBE", "MATERIAL_PROBE"),
+) -> PublicCase:
     return PublicCase(
         case_id=case_id,
         recipe_id=recipe.recipe_id,
@@ -91,7 +100,8 @@ def _public_case(recipe: Recipe, profile: ObservationProfile, case_id: str) -> P
             substrate_start_z=recipe.simulation.substrate_start_z,
         ),
         observation_profile=profile,
-        allowed_probes=("WINDOW_SCAN", "HEIGHT_PROBE", "MATERIAL_PROBE"),
+        inspection_budget=inspection_budget,
+        allowed_probes=allowed_probes,
         public_image_file="observed_lowres.png",
         published_observations_file="observations.jsonl",
     )
@@ -388,3 +398,70 @@ def test_dev_summary_metrics_are_computed_from_the_scored_rows(tmp_path: Path) -
     written = json.loads((tmp_path / SUMMARY_RELATIVE_PATH).read_text(encoding="utf-8"))
     assert written["top1_hits"] == summary["top1_hits"]
     assert written["uncertain_rate"] == summary["uncertain_rate"]
+
+
+def test_unavailable_probe_does_not_fall_back_to_height_at_zero(recipe: Recipe) -> None:
+    profile = _profile()
+    predicted = predict_expected(simulate(recipe), profile)
+    observations = PublicObservations(image=predicted.image, records=())
+    score = ScoredHypothesis(
+        hypothesis=Hypothesis(None),
+        prior=1.0,
+        negative_log_likelihood=1.0,
+        loss=1.0,
+        log_likelihood=-1.0,
+        posterior=1.0,
+    )
+    predictions = (predicted, predicted)
+    unaffordable = _suggest_next_check(
+        _public_case(recipe, profile, "CASE-BUDGET", inspection_budget=0),
+        observations,
+        (score, score),
+        predictions,
+    )
+    disallowed = _suggest_next_check(
+        _public_case(
+            recipe,
+            profile,
+            "CASE-WINDOW",
+            inspection_budget=1,
+            allowed_probes=("WINDOW_SCAN",),
+        ),
+        observations,
+        (score, score),
+        predictions,
+    )
+    queried = PublicObservations(
+        image=predicted.image,
+        records=tuple(
+            {"probe": "HEIGHT_PROBE", "x": x, "z": None, "value": 1, "cost": 0}
+            for x in range(recipe.simulation.width)
+        ),
+    )
+    already_queried = _suggest_next_check(
+        _public_case(recipe, profile, "CASE-ASKED", allowed_probes=("HEIGHT_PROBE",)),
+        queried,
+        (score, score),
+        predictions,
+    )
+
+    assert unaffordable is None
+    assert disallowed is None
+    assert already_queried is None
+
+    generated = generate_case(recipe, "CASE-KEEP", 2)
+    report = diagnose(
+        generated.bundle.public_case,
+        PublicObservations(
+            image=generated.observations.image,
+            records=generated.observations.observations,
+        ),
+        recipe=recipe,
+    )
+    payload = report.model_dump(mode="json")
+    payload["status"] = "ok"
+    payload["ambiguous"] = True
+    payload["suggested_next_check"] = None
+    accepted = DiagnosisReport.model_validate(payload)
+    assert accepted.ambiguous is True
+    assert accepted.suggested_next_check is None

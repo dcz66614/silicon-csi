@@ -1,15 +1,17 @@
 """Command-line entry point.
 
-simulate, generate, replay, and benchmark are implemented in T21.
+simulate, generate, and benchmark are implemented in T21.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import numpy as np
 from pydantic import ValidationError
 
 from silicon_csi.cases.generator import rebuild_observation_service
@@ -24,6 +26,12 @@ from silicon_csi.cases.storage import (
     save_observation_history,
     write_measurements_csv,
 )
+from silicon_csi.diagnostics.counterfactual import (
+    CounterfactualReport,
+    hypothesis_from_mapping,
+    replay_counterfactual,
+)
+from silicon_csi.diagnostics.hypotheses import Hypothesis
 from silicon_csi.diagnostics.infer import PublicObservations, diagnose
 from silicon_csi.evaluation.benchmark import generate_dev_cases
 
@@ -72,6 +80,16 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_cmd.add_argument("--recipe", type=Path, default=None)
     inspect_cmd.add_argument("--base", type=Path, default=None)
     inspect_cmd.add_argument("--out", type=Path, default=None)
+    replay_cmd = subparsers.add_parser(
+        "replay",
+        help="Replay one hypothesis and the same world with that fault restored.",
+    )
+    replay_cmd.add_argument("--case-id", required=True)
+    replay_cmd.add_argument("--hypothesis", type=Path, required=True)
+    replay_cmd.add_argument("--recipe", type=Path, default=None)
+    replay_cmd.add_argument("--base", type=Path, default=None)
+    replay_cmd.add_argument("--out", type=Path, default=None)
+    replay_cmd.add_argument("--overwrite", action="store_true")
     return parser
 
 
@@ -92,6 +110,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _diagnose_command(args)
     if args.command == "inspect":
         return _inspect_command(args)
+    if args.command == "replay":
+        return _replay_command(args)
     return 0
 
 
@@ -179,6 +199,94 @@ def _inspect_command(args: argparse.Namespace) -> int:
         f"remaining={service.remaining_budget} value={record.value} csv={csv_path}"
     )
     return 0
+
+
+def _replay_command(args: argparse.Namespace) -> int:
+    try:
+        public_case = load_public_case(args.case_id, args.base)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 4
+
+    try:
+        hypothesis = _read_hypothesis(args.hypothesis)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except (ValueError, ValidationError, json.JSONDecodeError, OSError) as exc:
+        return _input_error(exc)
+
+    try:
+        recipe = _load_recipe(public_case, args.recipe)
+        image = load_public_image(public_case, args.base)
+        records = load_observations(public_case, args.base)
+        report = replay_counterfactual(
+            public_case,
+            hypothesis,
+            observations=PublicObservations(image=image, records=records),
+            recipe=recipe,
+        )
+        destination = _write_replay(args, report)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 4
+    except (ValueError, ValidationError, OSError) as exc:
+        return _input_error(exc)
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        return 5
+
+    print(
+        f"{report.case_id} fit_loss={report.hypothesis_fit_loss} "
+        f"delta_error={report.delta_error} "
+        f"root_cause_supported={str(report.root_cause_supported).lower()} "
+        f"same_seed=true simulated_only=true wrote {destination}"
+    )
+    return 0
+
+
+def _read_hypothesis(path: Path) -> Hypothesis:
+    if not path.is_file():
+        raise FileNotFoundError(f"hypothesis file not found: {path}")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return hypothesis_from_mapping(payload)
+
+
+def _write_replay(args: argparse.Namespace, report: CounterfactualReport) -> Path:
+    out_dir = _result_dir(args)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(report.evidence(), indent=2, sort_keys=True) + "\n"
+    destination = _write_named(out_dir, "counterfactual.json", args.overwrite)
+    destination.write_text(payload, encoding="utf-8")
+    _write_grid(
+        out_dir,
+        "candidate_fault_world.npy",
+        report.candidate_fault_world.final_grid,
+        args.overwrite,
+    )
+    _write_grid(
+        out_dir,
+        "candidate_repaired_world.npy",
+        report.candidate_repaired_world.final_grid,
+        args.overwrite,
+    )
+    _write_grid(out_dir, "design_target.npy", report.design_target.final_grid, args.overwrite)
+    return destination
+
+
+def _write_named(out_dir: Path, name: str, overwrite: bool) -> Path:
+    path = out_dir / name
+    if path.exists() and not overwrite:
+        path = _versioned_path(path)
+    return path
+
+
+def _write_grid(out_dir: Path, name: str, grid: np.ndarray, overwrite: bool) -> None:
+    path = _write_named(out_dir, name, overwrite)
+    np.save(path, np.array(grid, dtype=np.uint8, copy=True))
 
 
 def _load_recipe(public_case: PublicCase, recipe_path: Path | None) -> Recipe:

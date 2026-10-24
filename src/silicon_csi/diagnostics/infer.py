@@ -21,7 +21,7 @@ import numpy as np
 from pydantic import Field, field_serializer, field_validator, model_validator
 from scipy.special import logsumexp
 
-from silicon_csi.cases.observation import PROBE_COSTS, ObservationRecord, ObservationService
+from silicon_csi.cases.observation import ObservationRecord, ObservationService
 from silicon_csi.cases.schema import SHA256_PATTERN, ObservationProfile, PublicCase, Recipe
 from silicon_csi.config import StrictModel
 from silicon_csi.core.simulator import SimulationResult, simulate
@@ -275,8 +275,8 @@ class DiagnosisReport(StrictModel):
         weights = [candidate.relative_weight for candidate in self.top_candidates]
         if any(left < right - 1e-12 for left, right in zip(weights, weights[1:], strict=False)):
             raise ValueError("relative weights must be non-increasing")
-        if self.ambiguous != (self.suggested_next_check is not None):
-            raise ValueError("a suggested next check is present exactly when ambiguous is set")
+        if self.suggested_next_check is not None and not self.ambiguous:
+            raise ValueError("a suggested next check is present only when the ranking is ambiguous")
         if self.status != "ok" and self.ambiguous:
             raise ValueError("ambiguous is only set on an ok ranking")
         return self
@@ -553,6 +553,12 @@ def _supporting_evidence(
     return tuple(evidence)
 
 
+def one_height_cell_nll(profile: ObservationProfile) -> float:
+    """Negative log likelihood of one cell of height error, ``1 / (2 sigma^2)``."""
+
+    return 1.0 / (2.0 * profile.height_sigma * profile.height_sigma)
+
+
 def _near_equivalent(
     first: ScoredHypothesis,
     second: ScoredHypothesis,
@@ -560,13 +566,11 @@ def _near_equivalent(
 ) -> bool:
     """True when the public observations do not separate the two candidates.
 
-    The measurement term charges one cell of height error
-    ``1 / (2 sigma^2)``. A gap no larger than that is one probe, one cell.
+    A gap no larger than one height cell is one probe, one cell.
     """
 
     gap = abs(first.negative_log_likelihood - second.negative_log_likelihood)
-    one_cell = 1.0 / (2.0 * profile.height_sigma * profile.height_sigma)
-    return gap <= one_cell
+    return gap <= one_height_cell_nll(profile)
 
 
 def _best_fit_is_implausible(
@@ -612,7 +616,13 @@ def _suggest_next_check(
     observations: PublicObservations,
     top_scores: Sequence[ScoredHypothesis],
     top_predictions: Sequence[PredictedObservations],
-) -> SuggestedCheck:
+) -> SuggestedCheck | None:
+    """Return the next legal probe, or none when every probe is unavailable.
+
+    A disallowed, already queried, or unaffordable probe is not replaced with
+    ``HEIGHT_PROBE`` at ``x=0``.
+    """
+
     remaining = public_case.inspection_budget - _probe_cost(observations.records)
     choice = select_probe(
         top_predictions,
@@ -620,11 +630,11 @@ def _suggest_next_check(
         width=public_case.simulation.width,
         height=public_case.simulation.height,
         allowed_probes=public_case.allowed_probes,
-        remaining_budget=remaining if remaining > 0 else None,
+        remaining_budget=max(remaining, 0),
         queried=tuple(recorded_query_keys(observations.records)),
     )
     if choice is None:
-        return SuggestedCheck(probe="HEIGHT_PROBE", x=0, z=None, cost=PROBE_COSTS["HEIGHT_PROBE"])
+        return None
     return _check_from_score(choice)
 
 

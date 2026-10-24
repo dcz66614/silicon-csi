@@ -1609,3 +1609,88 @@ mean_elapsed_ms: 1450.3924620001271
 PARTICLE_BLOCK top1/top3: 10/10 and 10/10
 ```
 
+## P3 / T17 / 2026-10-24
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:**
+   `src/silicon_csi/diagnostics/counterfactual.py` replays one public hypothesis
+   through `simulate`. The fault world uses the hypothesis. The repaired world
+   puts that step back to its nominal parameters and is run again with the
+   same recipe seed. The design target is the nominal recipe, also from
+   `simulate`. Fit uses `negative_log_likelihood` and `predict_expected` on
+   the public image and records. No observation noise is redrawn.
+   `root_cause_supported` is true only when the candidate is inside the
+   existing out-of-model fit check, its fit loss beats the nominal world by
+   more than one height cell, and `delta_error > 0`. The numbers are kept
+   either way. `src/silicon_csi/cli.py` adds
+   `replay --case-id --hypothesis`. It writes `counterfactual.json` and the
+   three grids. It does not read private truth.
+   `src/silicon_csi/diagnostics/infer.py` no longer suggests `HEIGHT_PROBE`
+   at `x=0` when `select_probe` returns nothing. An ambiguous report may omit
+   `suggested_next_check`. Tests: `tests/unit/test_counterfactual.py`,
+   `tests/integration/test_replay_cli.py`, and the suggestion regression in
+   `tests/integration/test_diagnosis_runner.py`.
+
+2. **Minimal runnable commands:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli replay --case-id CASE-001 --hypothesis data/results/case001/top1.json --base <case-root> --recipe recipes/via_basic_v1.json --out <out-dir>
+   ```
+
+3. **Real test and quality results:** full suite
+   `641 passed in 163.60s (0:02:43)`. `ruff check .` printed
+   `All checks passed!`. `ruff format --check .` printed
+   `66 files already formatted`.
+
+4. **Positive and negative concrete results:** DEV top-candidate replays,
+   recipe seed 42 for every paired world. `delta_error` is
+   `repair_target_error_before - repair_target_error_after`.
+
+   ```text
+   DEV-000 NO_FAULT top=H0 fit_loss=381.7495964332509 nominal_fit_loss=381.7495964332509 before=0.0 after=0.0 delta_error=0.0 root_cause_supported=False
+   DEV-001 MASK_SHIFT S03 mask_shift=6 fit_loss=410.1401697294034 nominal_fit_loss=589.5960681432409 before=0.01171875 after=0.0 delta_error=0.01171875 defect_before=144 root_cause_supported=True
+   DEV-002 OVERETCH S04 extra_depth=6 fit_loss=413.41828438863394 nominal_fit_loss=833.2768838309225 before=0.026041666666666668 after=0.0 delta_error=0.026041666666666668 defect_before=320 root_cause_supported=True
+   DEV-003 UNDERDEPOSIT S06 delta=7 fit_loss=308.35599120402355 nominal_fit_loss=586.4273801878578 before=0.013020833333333334 after=0.0 delta_error=0.013020833333333334 defect_before=160 root_cause_supported=True
+   DEV-004 PARTICLE_BLOCK S04 x_start=75 x_end=79 fit_loss=386.02771109248135 nominal_fit_loss=475.7556602994001 before=0.00390625 after=0.0 delta_error=0.00390625 defect_before=48 root_cause_supported=True
+   DEV-001 poor OVERETCH extra_depth=6 fit_loss=993.4546675855297 nominal_fit_loss=589.5960681432409 before=0.026041666666666668 after=0.0 delta_error=0.026041666666666668 root_cause_supported=False
+   ```
+
+   The poor OVERETCH still reduces target error, and it is not declared the
+   root cause. H0 matches the design target, so its delta is 0 and it is not
+   declared either. An all-metal public image is also refused. Two hypotheses
+   produce different fault worlds. Both worlds in a pair use seed 42, and the
+   snapshot before the fault step matches. A second replay writes the same
+   evidence. CLI exit 4 when the case is missing, exit 2 for a bad case id or
+   a hypothesis object with no `fault_type`.
+
+5. **Deviations from the blueprint:** `replay_counterfactual` takes
+   `observations` and `recipe` as keyword arguments. A public case still
+   stores `recipe_id` and `recipe_hash` only, as recorded for T14.
+   `nominal_fit_loss`, `defect_cells_before`, and `defect_cells_after` are
+   extra evidence. `root_cause_supported` is the declaration flag; the
+   blueprint names the numeric fields and forbids the claim, and does not
+   name the flag. For a single fault, restoring that step is the nominal
+   recipe, so `repair_target_error_after` is 0 and the repaired digest equals
+   the design target. The fit check is what stops that from being treated as
+   proof. CLI `replay` also accepts `--recipe`, `--base`, `--out`, and
+   `--overwrite`. The integration test is `tests/integration/test_replay_cli.py`
+   because a second `test_counterfactual.py` cannot be collected next to
+   `tests/unit/test_counterfactual.py`. An ambiguous diagnosis may now have
+   no `suggested_next_check` when every probe is disallowed, already queried,
+   or unaffordable. Golden digests were not changed. TEST was not run.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+641 passed in 163.60s (0:02:43)
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+66 files already formatted
+```
+
