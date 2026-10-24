@@ -134,3 +134,23 @@ def load_observations(
     case_dir = case_directory(public_case.case_id, base)
     path = _asset_path(case_dir, public_case.published_observations_file)
     return tuple(json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line)
+
+
+def load_public_image(public_case: PublicCase, base: str | Path | None = None) -> np.ndarray:
+    """Read the published palette PNG back into material codes."""
+
+    if not isinstance(public_case, PublicCase):
+        raise ValueError("public_case must be a PublicCase")
+    case_dir = case_directory(public_case.case_id, base)
+    path = _asset_path(case_dir, public_case.public_image_file)
+    rgb = np.asarray(Image.open(path).convert("RGB"), dtype=np.uint8)
+    if rgb.ndim != 3 or rgb.shape[2] != 3:
+        raise ValueError("public image must be an RGB palette image")
+
+    palette = np.asarray(MATERIAL_COLORS, dtype=np.uint8)
+    codes = np.full(rgb.shape[:2], np.uint8(255), dtype=np.uint8)
+    for code, color in enumerate(palette):
+        codes[np.all(rgb == color, axis=2)] = np.uint8(code)
+    if codes.size == 0 or int(codes.max()) > len(palette) - 1:
+        raise ValueError("public image contains colors outside the material palette")
+    return codes

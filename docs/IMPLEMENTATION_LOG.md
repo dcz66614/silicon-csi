@@ -1404,3 +1404,93 @@ All checks passed!
 $ ruff format --check .
 61 files already formatted
 ```
+
+## P3 / T15 / 2026-10-24
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:**
+   `src/silicon_csi/diagnostics/infer.py` adds `diagnose`. It calls the T14
+   posterior, ranks by section 8.2 loss, and returns a section 9.3 Top-3
+   report. `relative_weight` is that posterior. It is not a calibrated
+   probability. `ambiguous` is set when the top two observation NLLs differ by
+   at most one height cell, `1/(2 sigma^2)`. The report then names one next
+   probe at the column where those two predictions differ. `out_of_model` is
+   set when even the best NLL is worse than a 15% image mismatch (or five
+   times the label-flip rate, whichever is larger) plus a two-cell height
+   allowance. A flat image with no usable height is `undetermined`.
+   `src/silicon_csi/evaluation/scorer.py` is the only place a report is
+   compared with `PrivateTruth`. A hit is an exact `fault_type`, `step_id`,
+   and parameter match. `src/silicon_csi/cli.py` adds `diagnose --case-id
+   --out`. `src/silicon_csi/cases/storage.py` reads the public palette PNG
+   back to material codes. `tests/integration/test_diagnosis_runner.py` covers
+   the report, the two flags, repeatability, the CLI, and the DEV summary
+   arithmetic.
+
+2. **Minimal runnable commands:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli diagnose --case-id CASE-CLI --base <case-root> --recipe recipes/via_basic_v1.json --out <out-dir>
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -c "from silicon_csi.evaluation.scorer import evaluate_dev_diagnosis; evaluate_dev_diagnosis()"
+   ```
+
+3. **Real test and quality results:** 8 new tests in
+   `tests/integration/test_diagnosis_runner.py`. The full suite was
+   `617 passed in 134.52s (0:02:14)`. `ruff check .` printed
+   `All checks passed!`, and `ruff format --check .` printed
+   `62 files already formatted`.
+
+4. **Positive and negative concrete results:** on the 50 DEV cases (seeds
+   0–49), `n_failed` is 0. Top-1 is 38/50 = 0.76. Top-3 is 43/50 = 0.86.
+   H0 recognition is 10/10 = 1.0. UncertainRate is 10/50 = 0.2, all of it
+   `ambiguous` (0 `out_of_model`, 0 `undetermined`). By category, Top-1/Top-3
+   hits are NO_FAULT 10 and 10, MASK_SHIFT 10 and 10, OVERETCH 10 and 10,
+   UNDERDEPOSIT 8 and 10, PARTICLE_BLOCK 0 and 3. Mean diagnosis time was
+   1142 ms. The summary is
+   `data/results/dev_diagnosis_summary.json`. The negative runner case is an
+   all-METAL public image with heights 0: status `out_of_model`, `ambiguous`
+   false, and the Top-3 stay inside H0 plus the four fault families. CLI exit
+   4 is a missing case id. CLI exit 2 is an invalid case id. DEV-004 is a
+   real miss: particle width 7 is outside the section 8.1 widths `{2,4,6}`,
+   so Top-1 and Top-3 both miss.
+
+5. **Deviations from the blueprint:** `diagnose` takes the public `Recipe`
+   as a keyword argument. `PublicCase` still has `recipe_id` and `recipe_hash`
+   only, as recorded for T14. The report adds `schema_version` because section
+   9.3 requires it on every output; the example object omits it. It adds
+   `suggested_next_check` because section 8.7 asks for a next probe when two
+   candidates are near-equivalent; the example object omits it. Section 5.3
+   says to return `budget_exhausted` when the simulation cap is hit. The
+   section 9.3 object uses the boolean `search_truncated` for that, and
+   `status` is kept for `ok` / `out_of_model` / `undetermined`. No numeric
+   parameter tolerance is specified, so scoring uses exact parameter equality.
+   H0 is reported as `fault_type` `"H0"` with a null `step_id`. The particle
+   candidate grid is unchanged from T13, so widths 3, 5, and 7 cannot exact-hit.
+   Golden digests were not changed. TEST was not run. `data/results/` stays
+   gitignored, same as the T12 summary.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+617 passed in 134.52s (0:02:14)
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+62 files already formatted
+```
+
+DEV summary from `evaluate_dev_diagnosis()`:
+
+```text
+n_total: 50
+n_failed: 0
+top1: 0.76 (38/50)
+top3: 0.86 (43/50)
+h0_recognition: 1.0 (10/10)
+uncertain_rate: 0.2 (10/50 ambiguous, 0 out_of_model, 0 undetermined)
+mean_elapsed_ms: 1142.2111980000045
+```
