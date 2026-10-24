@@ -1267,3 +1267,63 @@ All checks passed!
 $ ruff format --check .
 60 files already formatted
 ```
+
+## P2 / T12 / 2026-10-24
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:** `src/silicon_csi/evaluation/benchmark.py`
+   adds the fixed DEV schedule (seeds 0-49, ten cases per category), builds the
+   four `FaultSpec` overrides through `create_rng_streams(seed).fault`, calls the
+   existing `generate_case`/`save_case`/observation path, and writes
+   `data/results/dev_cases_summary.json`. The observability check compares the
+   nominal and faulty public image plus the six published height records on the
+   evaluation side only. `src/silicon_csi/cli.py` adds a small `dev-batch`
+   command, and `tests/integration/test_benchmark.py` runs the full 50-case batch.
+
+2. **Minimal runnable commands:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli dev-batch --out <temp-dir>
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m pytest -q tests/integration/test_benchmark.py
+   ```
+
+3. **Real test and quality results:** the focused T12 run was
+   `6 passed in 7.15s`. The full suite was `591 passed in 8.56s`.
+   `ruff check .` printed `All checks passed!`, and
+   `ruff format --check .` printed `61 files already formatted`. The tests run
+   the real 50-case batch (and a second full run for the CLI) and check the case
+   files, private files, category counts, proportions, observability counts,
+   invalid-case accounting, and zero truth fields in public files.
+
+4. **Positive and negative concrete results:** the real batch summary printed
+   `total_cases: 50`, `generated_cases: 50`, `invalid_cases: 0`,
+   `category_counts: {"NO_FAULT": 10, "MASK_SHIFT": 10, "OVERETCH": 10,
+   "UNDERDEPOSIT": 10, "PARTICLE_BLOCK": 10}`,
+   `category_proportions: all 0.2`, `fault_proportions: all 0.25`,
+   `observability: {"evaluated_cases": 40, "observable_cases": 40,
+   "not_observable_cases": 0, "not_applicable_cases": 10}`. The negative branch
+   `test_invalid_generation_is_counted_and_does_not_stop_the_batch` forces one
+   generation error and gets `generated_cases: 49`, `invalid_cases: 1`,
+   `invalid_case_ids: ["DEV-000"]`, with no `DEV-000` public directory and
+   `DEV-001` still written.
+
+5. **Deviations from the blueprint:** NONE. DEV uses the fixed 0-49 seed range
+   from 7.4, public cases follow 9.2, and dev seeds/answers are visible as 9.2
+   allows. No schema, recipe, exporter, golden digest, or diagnostic dependency
+   changed. P2 gate evidence: 50 fixed seeds generated reproducibly and zero
+   private-truth fields in `public.json`, `observations.jsonl`, or public paths.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+591 passed in 8.56s
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+61 files already formatted
+```

@@ -1,25 +1,46 @@
 """Command-line entry point.
 
-Only ``--help`` exists in P0. The required subcommands are implemented in T21.
+The remaining blueprint subcommands are implemented in T21.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from pathlib import Path
+
+from silicon_csi.evaluation.benchmark import generate_dev_cases
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m silicon_csi.cli",
-        description="Silicon CSI command-line interface (P0 skeleton).",
+        description="Silicon CSI command-line interface.",
+    )
+    subparsers = parser.add_subparsers(dest="command")
+    dev_batch = subparsers.add_parser(
+        "dev-batch",
+        help="Generate the 50 fixed DEV cases and write the summary.",
+    )
+    dev_batch.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Project root for data/cases, data/private, and data/results.",
     )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "dev-batch":
+        summary = generate_dev_cases(args.out)
+        print(
+            f"generated {summary['generated_cases']} DEV cases, "
+            f"{summary['invalid_cases']} invalid, "
+            f"{summary['observability']['observable_cases']} observable"
+        )
     return 0
 
 
