@@ -1,0 +1,136 @@
+"""Two-path JSON and image storage for public cases and private truth."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from silicon_csi.cases.observation import ObservationService
+from silicon_csi.cases.schema import (
+    ID_PATTERN,
+    CaseBundle,
+    PrivateTruth,
+    PublicCase,
+    _validate_private_write_path,
+)
+from silicon_csi.core.materials import MATERIAL_COLORS
+
+PUBLIC_CASES_DIR = ("data", "cases")
+PRIVATE_DIR = ("data", "private")
+
+
+@dataclass(frozen=True)
+class StoredCase:
+    """Paths written for one public case and its private truth."""
+
+    public_case: Path
+    private_truth: Path
+    public_image: Path
+    observations: Path
+
+
+def _root(base: str | Path | None) -> Path:
+    return Path.cwd() if base is None else Path(base)
+
+
+def _case_id(case_id: str) -> str:
+    if not isinstance(case_id, str) or re.fullmatch(ID_PATTERN, case_id) is None:
+        raise ValueError("case_id must be a valid case identifier")
+    return case_id
+
+
+def case_directory(case_id: str, base: str | Path | None = None) -> Path:
+    return _root(base).joinpath(*PUBLIC_CASES_DIR, _case_id(case_id))
+
+
+def public_case_path(case_id: str, base: str | Path | None = None) -> Path:
+    return case_directory(case_id, base) / "public.json"
+
+
+def private_truth_path(case_id: str, base: str | Path | None = None) -> Path:
+    return _root(base).joinpath(*PRIVATE_DIR, f"{_case_id(case_id)}.json")
+
+
+def _asset_path(case_dir: Path, relative: str) -> Path:
+    target = case_dir / relative
+    root = case_dir.resolve()
+    resolved = target.resolve(strict=False)
+    if resolved != root and root not in resolved.parents:
+        raise ValueError("public assets must stay inside the case directory")
+    return target
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def save_case(
+    bundle: CaseBundle,
+    observations: ObservationService,
+    base: str | Path | None = None,
+) -> StoredCase:
+    """Write the public half under ``data/cases`` and the truth under ``data/private``."""
+
+    if not isinstance(bundle, CaseBundle):
+        raise ValueError("bundle must be a CaseBundle")
+    if not isinstance(observations, ObservationService):
+        raise ValueError("observations must be an ObservationService")
+
+    case = bundle.public_case
+    truth = bundle.private_truth
+    case_dir = case_directory(case.case_id, base)
+
+    public_path = public_case_path(case.case_id, base)
+    image_path = _asset_path(case_dir, case.public_image_file)
+    observations_path = _asset_path(case_dir, case.published_observations_file)
+    truth_path = _validate_private_write_path(
+        f"data/private/{truth.case_id}.json",
+        base=base,
+    )
+
+    _write_json(public_path, case.model_dump(mode="json"))
+
+    image_path.parent.mkdir(parents=True, exist_ok=True)
+    palette = np.asarray(MATERIAL_COLORS, dtype=np.uint8)
+    Image.fromarray(palette[observations.image], mode="RGB").save(image_path)
+
+    observations_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps(asdict(record), sort_keys=True) for record in observations.observations]
+    observations_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    _write_json(truth_path, truth.model_dump(mode="json"))
+    return StoredCase(
+        public_case=public_path,
+        private_truth=truth_path,
+        public_image=image_path,
+        observations=observations_path,
+    )
+
+
+def load_public_case(case_id: str, base: str | Path | None = None) -> PublicCase:
+    path = public_case_path(case_id, base)
+    return PublicCase.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def load_private_truth(case_id: str, base: str | Path | None = None) -> PrivateTruth:
+    path = private_truth_path(case_id, base)
+    return PrivateTruth.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def load_observations(
+    public_case: PublicCase,
+    base: str | Path | None = None,
+) -> tuple[dict[str, Any], ...]:
+    case_dir = case_directory(public_case.case_id, base)
+    path = _asset_path(case_dir, public_case.published_observations_file)
+    return tuple(json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line)

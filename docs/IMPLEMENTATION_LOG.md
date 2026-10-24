@@ -1178,3 +1178,65 @@ schemas, without mutating the source recipe.
 5. **Deviations from the blueprint:** NONE. The requested separate report at
    `C:\Users\Du200\Projects\silicon-csi\.orchestra\P2a_report.md` could not be
    written because filesystem permission was denied.
+
+## P2 / T10-T11 / 2026-10-24
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:** `src/silicon_csi/cases/generator.py`
+   simulates the nominal and faulty worlds and builds a `CaseBundle`; its public
+   half uses `PublicSimulationConfig`, a seed-free `recipe_hash`, the public
+   observation profile, image/observation file names, probe list, and budget.
+   `src/silicon_csi/cases/storage.py` writes `data/cases/<case_id>/public.json`,
+   the public PNG/JSONL assets, and `data/private/<case_id>.json` through the
+   existing private-write guard, then loads each half separately.
+   `src/silicon_csi/cases/observation.py` downsamples the final grid by block
+   majority, applies per-cell label noise, measures clipped Gaussian heights,
+   publishes the fixed probe columns, and serves `WINDOW_SCAN`,
+   `HEIGHT_PROBE`, and `MATERIAL_PROBE` with fixed costs and a case budget.
+   `tests/unit/test_observation.py`, `tests/unit/test_storage.py`, and
+   `tests/integration/test_truth_firewall.py` cover those behaviours. No schema
+   or golden digest was changed.
+
+2. **Minimal runnable commands:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m pytest -q
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m ruff check .
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m ruff format --check .
+   ```
+
+3. **Real test and quality results:** targeted run
+   `pytest -q tests/unit/test_observation.py tests/unit/test_storage.py
+   tests/integration/test_truth_firewall.py`: `92 passed in 1.53s`.
+   Full `pytest -q`: `584 passed in 2.01s`. `ruff check .`:
+   `All checks passed!`. `ruff format --check .`:
+   `60 files already formatted`. New coverage includes majority downsampling,
+   reproducible label/height noise from the observation stream, probe costs,
+   budget exhaustion, free repeated queries, invalid positions that do not
+   charge, public/private path separation, truth-free public JSON, private
+   round-trip, saved PNG/JSONL assets, and static checks that diagnostics neither
+   import `PrivateTruth`/`cases.generator` nor reference `load_private_truth`.
+
+4. **Positive and negative concrete results:** with a MASK_SHIFT case,
+   `save_case` printed
+   `positive: public path: data\cases\CASE-001\public.json`,
+   `positive: private path: data\private\CASE-001.json`,
+   `positive: public leaks truth: []`,
+   `positive: saved image size: (64, 48)`,
+   `positive: observation records: 7`,
+   `positive: same seed image replay: True`, and
+   `positive: same seed initial records replay: True`.
+   Negative branches printed
+   `negative: public.json as PrivateTruth: ValidationError`,
+   `negative: window scan over budget: ValueError inspection budget exhausted`,
+   and
+   `negative: unsafe case id: ValueError case_id must be a valid case identifier`.
+
+5. **Deviations from the blueprint:** NONE. Public files keep the 9.2 field set
+   with no seed or truth, private truth stays under `data/private`, and the
+   observation noise follows 7.2 (`p=0.02` label replacement and
+   `round(true_height+N(0,1.0^2))` clipping). `recipe_hash` hashes the recipe
+   JSON with the private simulation seed removed, because 9.2 exposes only the
+   public hash and 7.1 excludes the seed from the public case.

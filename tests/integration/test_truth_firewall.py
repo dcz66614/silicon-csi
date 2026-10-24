@@ -28,6 +28,7 @@ FORBIDDEN_MODULES = frozenset(
     }
 )
 FORBIDDEN_SCHEMA_NAMES = frozenset({"PrivateTruth"})
+FORBIDDEN_STORAGE_NAMES = frozenset({"load_private_truth", "private_truth_path"})
 PRIVATE_FIELDS = frozenset(
     {
         "true_hypothesis",
@@ -41,10 +42,11 @@ PRIVATE_FIELDS = frozenset(
 
 @dataclass(frozen=True)
 class ImportScan:
-    """Resolved module dependencies and names imported from the schema module."""
+    """Resolved dependencies and names imported from the schema and storage modules."""
 
     modules: frozenset[str]
     schema_names: frozenset[str]
+    storage_names: frozenset[str]
 
 
 def module_name(path: Path) -> str:
@@ -75,6 +77,7 @@ def scan_tree(
 ) -> ImportScan:
     modules: set[str] = set()
     schema_names: set[str] = set()
+    storage_names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -94,7 +97,21 @@ def scan_tree(
                     modules.add(candidate)
                 if target == "silicon_csi.cases.schema":
                     schema_names.add(alias.name)
-    return ImportScan(frozenset(modules), frozenset(schema_names))
+                if target == "silicon_csi.cases.storage":
+                    storage_names.add(alias.name)
+    return ImportScan(frozenset(modules), frozenset(schema_names), frozenset(storage_names))
+
+
+def referenced_names(tree: ast.AST) -> frozenset[str]:
+    """Return every bare name or attribute name referenced by a module."""
+
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+    return frozenset(names)
 
 
 def package_files() -> dict[str, Path]:
@@ -157,11 +174,34 @@ class TestDiagnosticsDependencyTree:
         assert violations == []
 
         schema_names = set()
+        storage_names = set()
         for module in closure:
             scan = scans.get(module)
             if scan is not None:
                 schema_names.update(scan.schema_names)
+                storage_names.update(scan.storage_names)
         assert schema_names.isdisjoint(FORBIDDEN_SCHEMA_NAMES)
+        assert storage_names.isdisjoint(FORBIDDEN_STORAGE_NAMES)
+
+    def test_diagnostics_never_reference_truth_storage(self) -> None:
+        paths = package_files()
+        roots = [module for module, path in paths.items() if DIAGNOSTICS_ROOT in path.parents]
+        assert roots
+
+        for module in roots:
+            tree = ast.parse(paths[module].read_text(encoding="utf-8"), filename=str(paths[module]))
+            assert referenced_names(tree).isdisjoint(FORBIDDEN_STORAGE_NAMES)
+
+    def test_scanner_detects_truth_storage_imports(self) -> None:
+        tree = ast.parse("from silicon_csi.cases.storage import load_private_truth\n")
+        known = {"silicon_csi.cases.storage"}
+        scan = scan_tree("silicon_csi.diagnostics.infer", False, tree, known)
+        assert "load_private_truth" in scan.storage_names
+
+        usage = ast.parse(
+            "import silicon_csi.cases.storage as storage\nstorage.load_private_truth('CASE-001')\n"
+        )
+        assert "load_private_truth" in referenced_names(usage)
 
     def test_scanner_detects_direct_and_submodule_imports(self) -> None:
         tree = ast.parse(
