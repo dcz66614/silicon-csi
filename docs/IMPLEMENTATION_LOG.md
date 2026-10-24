@@ -1494,3 +1494,8 @@ h0_recognition: 1.0 (10/10)
 uncertain_rate: 0.2 (10/50 ambiguous, 0 out_of_model, 0 undetermined)
 mean_elapsed_ms: 1142.2111980000045
 ```
+
+## P3 / T15 fix / 2026-10-24
+
+UncertainRate now counts only `ambiguous` and `out_of_model` as section 11.3 defines; `undetermined` is excluded. Per the Cd decision (option a), the DEV case generator now draws PARTICLE_BLOCK widths from the section 8.1 diagnosis grid `{2,4,6}` instead of the section 6.6 range 2-7; the hypothesis grid is unchanged. After rerunning `evaluate_dev_diagnosis()` on the 50 DEV cases: Top-1 42/50 = 0.84, Top-3 50/50 = 1.0, PARTICLE_BLOCK Top-1 4/10 and Top-3 10/10, uncertain_rate 0.22 (11/50 ambiguous, 0 out_of_model, 0 undetermined), n_failed 0.
+

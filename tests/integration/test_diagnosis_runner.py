@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from silicon_csi.cases.generator import generate_case
 from silicon_csi.cases.recipes import load_recipe
-from silicon_csi.cases.schema import ObservationProfile, PublicCase, Recipe
+from silicon_csi.cases.schema import ObservationProfile, PrivateTruth, PublicCase, Recipe
 from silicon_csi.cases.storage import load_public_image, save_case
 from silicon_csi.cli import main
 from silicon_csi.config import PublicSimulationConfig
@@ -25,7 +25,7 @@ from silicon_csi.diagnostics.infer import (
     evaluate_posterior,
 )
 from silicon_csi.diagnostics.likelihood import predict_expected
-from silicon_csi.evaluation.scorer import SUMMARY_RELATIVE_PATH, evaluate_dev_diagnosis
+from silicon_csi.evaluation.scorer import SUMMARY_RELATIVE_PATH, evaluate_dev_diagnosis, grade
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RECIPE_PATH = PROJECT_ROOT / "recipes" / "via_basic_v1.json"
@@ -261,6 +261,25 @@ def test_flat_image_without_heights_is_undetermined(recipe: Recipe) -> None:
     assert report.suggested_next_check is None
 
 
+def test_undetermined_report_is_not_counted_as_uncertain(recipe: Recipe) -> None:
+    profile = _profile(image_shape=(1, 1), public_height_probe_x=(0,))
+    predicted = predict_expected(simulate(recipe), profile)
+    report = diagnose(
+        _public_case(recipe, profile, "CASE-THIN"),
+        PublicObservations(image=predicted.image, records=()),
+        recipe=recipe,
+    )
+    truth = PrivateTruth(
+        case_id="CASE-THIN",
+        master_seed=0,
+        golden_final_grid_sha256=VALID_HASH,
+        faulty_final_grid_sha256=VALID_HASH,
+    )
+
+    assert report.status == "undetermined"
+    assert grade(report, truth).uncertain is False
+
+
 def test_incompatible_schema_version_is_rejected(recipe: Recipe) -> None:
     generated = generate_case(recipe, "CASE-SCHEMA", 7)
     report = diagnose(
@@ -351,9 +370,7 @@ def test_dev_summary_metrics_are_computed_from_the_scored_rows(tmp_path: Path) -
     assert summary["top1"] == pytest.approx(summary["top1_hits"] / n_total)
     assert summary["top3"] == pytest.approx(summary["top3_hits"] / n_total)
     assert summary["h0_recognition"] == pytest.approx(summary["h0_hits"] / summary["n_no_fault"])
-    uncertain = sum(
-        row["ambiguous"] or row["status"] in {"out_of_model", "undetermined"} for row in rows
-    )
+    uncertain = sum(row["ambiguous"] or row["status"] == "out_of_model" for row in rows)
     assert summary["n_uncertain"] == uncertain
     assert summary["uncertain_rate"] == pytest.approx(uncertain / n_total)
     assert 0.0 <= summary["top1"] <= summary["top3"] <= 1.0

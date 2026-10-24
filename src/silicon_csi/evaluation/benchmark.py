@@ -14,8 +14,6 @@ from silicon_csi.cases.recipes import load_recipe
 from silicon_csi.cases.schema import (
     MASK_SHIFT_VALUES,
     OVERETCH_EXTRA_DEPTHS,
-    PARTICLE_BLOCK_MAX_WIDTH,
-    PARTICLE_BLOCK_MIN_WIDTH,
     UNDERDEPOSIT_DELTAS,
     FaultSpec,
     PatternStep,
@@ -23,6 +21,7 @@ from silicon_csi.cases.schema import (
 )
 from silicon_csi.cases.storage import save_case
 from silicon_csi.core.random import create_rng_streams
+from silicon_csi.diagnostics.hypotheses import PARTICLE_BLOCK_WIDTHS
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_RECIPE_PATH = PROJECT_ROOT / "recipes" / "via_basic_v1.json"
@@ -77,8 +76,10 @@ def fault_for(seed: int, category: str, recipe: Recipe) -> FaultSpec | None:
         parameters = {"delta": value}
     else:
         opening_start, opening_end = _pattern_opening(recipe)
-        maximum = min(PARTICLE_BLOCK_MAX_WIDTH, opening_end - opening_start)
-        width = int(rng.integers(PARTICLE_BLOCK_MIN_WIDTH, maximum + 1))
+        widths = tuple(
+            width for width in PARTICLE_BLOCK_WIDTHS if width <= opening_end - opening_start
+        )
+        width = int(rng.choice(widths))
         x_start = int(rng.integers(opening_start, opening_end - width + 1))
         parameters = {"x_start": x_start, "x_end": x_start + width}
 

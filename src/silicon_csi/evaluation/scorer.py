@@ -124,7 +124,7 @@ def _matches(candidate: TopCandidate, truth: FaultSpec | None) -> bool:
 
 
 def _is_uncertain(report: DiagnosisReport) -> bool:
-    return report.ambiguous or report.status in {"out_of_model", "undetermined"}
+    return report.ambiguous or report.status == "out_of_model"
 
 
 def _failed_row(case_id: str, seed: int, category: str, exc: Exception) -> dict[str, Any]:

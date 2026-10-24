@@ -77,6 +77,19 @@ def test_category_and_fault_proportions_match_the_generated_cases(
     assert sum(summary["fault_proportions"].values()) == pytest.approx(1.0)
 
 
+def test_particle_block_widths_use_the_diagnosis_grid(
+    batch: tuple[Path, dict[str, Any]],
+) -> None:
+    base, summary = batch
+
+    particle_cases = [case for case in summary["cases"] if case["category"] == "PARTICLE_BLOCK"]
+    assert particle_cases
+    for case in particle_cases:
+        truth = load_private_truth(case["case_id"], base)
+        parameters = truth.true_hypothesis.parameters
+        assert parameters["x_end"] - parameters["x_start"] in {2, 4, 6}
+
+
 def test_each_fault_case_reports_whether_public_observations_changed(
     batch: tuple[Path, dict[str, Any]],
 ) -> None:
