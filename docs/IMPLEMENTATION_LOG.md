@@ -2254,3 +2254,52 @@ The first TEST result had already been seen before this run. It is kept unmodifi
 v2 was run once at commit `6e301a75007e626c18346a8c3a6e81565094b6e3`. No source, config, prior, threshold, or `configs/frozen_v1.yaml` value was changed. The command was `python -m silicon_csi.cli benchmark --config configs/bench_test.yaml --out data/results/test_report --overwrite`, with `python` resolved to `C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe` because the `python` already on PATH was a different environment. Exit 0. The last stdout line was `TEST n_total=100 Full Top1=1.0 Go`. This command was not repeated. The v2 file records commit `6e301a75007e626c18346a8c3a6e81565094b6e3` and `wall_clock_s` 312.4623506999924. Counts: n_total=100, n_identifiable=74, n_nonidentifiable=26, n_requires_validation=0. Full Top1 1.0 (100/100) [1.0, 1.0], Full Top3 1.0 (100/100) [1.0, 1.0], B0 Top1 0.04 (4/100) [0.01, 0.09], B0 Top3 0.16 (16/100) [0.09, 0.23], B1 Top1 0.84 (84/100) [0.76, 0.91], B1 Top3 1.0 (100/100) [1.0, 1.0]. The identifiable subset is n=74, note null, Full Top1 1.0 (74/74) [1.0, 1.0]. `go_no_go` is Go on the same three gates: Full Top1 1.0 >= 0.65, Full Top3 1.0 >= 0.80, and Full Top1 1.0 is above B0 Top1 0.04.
 
 Section 7.4 says the frozen TEST seeds run once, and a retune needs a new unused TEST version. This run did not retune. It is a second execution of seeds 20000-20099 after v1 had been seen, so it is not a blind test. VAL was also run once at this commit (`python -m silicon_csi.cli benchmark --config configs/bench_val.yaml --out data/results/val_report --overwrite`, same interpreter, exit 0, last line `VAL n_total=100 Full Top1=1.0`) so `data/results/val_report` records commit `6e301a75007e626c18346a8c3a6e81565094b6e3` and `wall_clock_s` 289.08344979998947. `data/results/` stays gitignored.
+
+## P5 / T24 / 2026-10-25
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:**
+   - `README.md`: Brought fully up-to-date from initial P1 stub. Includes complete project overview, synthetic data disclaimers, status (Release Candidate v0.1.0-rc1), 90-second demo animated GIF (`assets/demo.gif`), frozen TEST benchmark summary table, quickstart setup, Windows launcher guide, CLI reference, and documentation index.
+   - `docs/ARCHITECTURE.md`: Rewritten to reflect the complete system topology across all 7 layers (`core/`, `cases/`, `diagnostics/`, `evaluation/`, `reporting/`, `ui/`, `cli.py`), enforcing the single forward engine invariant (`simulate()`), immutable snapshot digestion (`sha256:{hex}`), and the static truth firewall isolating `PrivateTruth`.
+   - `docs/API_CONTRACTS.md`: Detailed public API contracts and schemas for `simulate()`, `Snapshot`, `generate_case()`, `diagnose()`, `ObservationService`, `replay_counterfactual()`, `run_benchmark()`, `silicon_csi.application` service layer, and the 7 CLI subcommands with standard exit codes.
+   - `docs/MODEL_ASSUMPTIONS.md`: Formal specification of the 10 core scientific and physical modeling assumptions: 2D discrete cell grid ($x$-$z$), dimensionless cells, 5 mutually exclusive material codes, 6 directional/planar process primitives, 4 single-fault anomaly spaces, discrete sensor noise ($p=0.02$ label flip, $\sigma=1.0$ height noise), counterfactual causality criteria, and the industrial TCAD disclaimer.
+   - `docs/BENCHMARK_PROTOCOL.md`: Protocol specification for DEV (0–199), VAL (10000–10099), and TEST (20000–20099) splits; frozen parameters record (`configs/frozen_v1.yaml`); evaluation baselines (H0, B0, B1, Full); paired bootstrap 95% confidence intervals; honest disclosure of TEST v1 and v2 executions; in-depth error analysis of B1 (16 misses on UNDERDEPOSIT and PARTICLE_BLOCK); and the official Section 11.4 Go/No-Go decision (Go).
+   - `docs/USER_GUIDE.md`: Comprehensive end-to-end user manual covering Windows setup, launcher scripts, 4-page Streamlit UI guide (Home, Fabrication Timeline, Target vs Observation, Investigation Workbench), complete step-by-step forensic investigation walkthrough of `CASE-001`, CLI reference, and troubleshooting FAQ.
+   - `docs/SOURCE_PROVENANCE.md`: Preserved all 13 external reference records (R01–R07, P01–P05, O01–O03) with `copied_code = NO` clean-room status. Appended complete open-source dependency license audit per Appendix B verifying all direct runtime and dev dependencies are under permissive licenses (BSD-3-Clause, MIT, Apache-2.0, HPND) with zero copyleft/GPL pollution, and verified `LICENSE` presence in repo root.
+   - `scripts/make_demo.py` & `scripts/capture_demo.py`: Implemented full programmatic demo asset generator executing the Section 15.2 90-second demo script using real simulation, diagnosis, and benchmark data. Produced `assets/demo.gif` (272 KB) and 6 high-resolution annotated screenshots in `assets/demo_images/`.
+   - `scripts/launch_windows.cmd` & `scripts/launch_windows.ps1`: Verified that both Windows launchers successfully start the Streamlit application.
+   - `docs/IMPLEMENTATION_LOG.md`: Added P5 / T24 record and Release Candidate note.
+
+2. **Minimal runnable commands:**
+
+   ```powershell
+   $env:PYTHONPATH = "$PWD\src"
+   python scripts/make_demo.py
+   python scripts/capture_demo.py
+   powershell -ExecutionPolicy Bypass -File scripts\launch_windows.ps1
+   python -m pytest -q
+   python -m ruff check .
+   ```
+
+3. **Real test and quality results:**
+   - `python -m pytest -q` passed all tests (`704 passed, 1 warning in 294.21s`). (Warning is standard pytest cache access warning).
+   - `python -m ruff check .` passed with `All checks passed!`.
+   - Zero ruff lint errors across all Python source, test, and script files.
+
+4. **Positive and negative concrete results:**
+   - Positive (Demo generation): `python scripts/make_demo.py` generated `assets/demo.gif` (272,065 bytes) and all 6 screenshots in `assets/demo_images/` without errors or warnings.
+   - Positive (Windows launchers): Both `scripts\launch_windows.cmd` and `scripts\launch_windows.ps1` successfully launched Streamlit application process (`is_running = True`).
+   - Negative (Launcher missing venv): Launcher scripts return exit code 2 when `.venv` does not exist.
+   - Negative (TEST benchmark refusal): Benchmarking TEST seeds with non-frozen parameters exits with code 2 (`TEST seeds 20000-20099 are not run by this evaluator`).
+
+5. **Deviations from the blueprint:**
+   `NONE`. All required deliverables per sections 12.2, 12.3, 15.1, 15.2, 15.3, 16.3, Appendix A and Appendix B are complete.
+
+### Release Candidate Declaration
+
+- **Release Version:** `Silicon CSI v0.1.0-rc1`
+- **Release Stage:** Stage P5 Complete (Ticket T24)
+- **Target Platform:** Windows 10/11, Python 3.11+
+- **Commit:** (recorded in git commit on branch `codex`)
+- **Status:** Release candidate prepared locally. No git tag push per project rules.

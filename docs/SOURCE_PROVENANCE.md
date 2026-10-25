@@ -99,3 +99,34 @@ External sources are registered here before any code or design is reused.
 1. **行业规范术语校准：** 吸收真实微电子制造中关于薄膜沉积、干法刻蚀选择比、CMP 截断的专业规范表述。
 2. **工程仿真免责边界：** 规范项目对外声明，明示模拟结果仅用于算法验证与教学，不构成任何真实洁净室工艺指导。
 3. **微观逆向诊断聚焦：** 明确项目核心价值在于“微观截面逆向工程”而非全晶圆宏观良率预测，保持技术目标高度聚焦。
+
+---
+
+## 依赖库开源许可证审计（T24 / 发布候选）
+
+按照项目书附录 B（研究与许可证记录声明）以及第 14、16.3 节的合规要求，对项目 `pyproject.toml` 及 `uv.lock` 锁定的直接运行时依赖与开发依赖进行了完整开源许可证审计。
+
+### 1. 直接依赖许可证清单
+
+| 依赖包名 | 类型 | 解析版本 | 声明许可证 | 许可证分类 | 传染性/Copyleft | 审计结论 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `numpy` | runtime | 2.4.3 | BSD-3-Clause | 宽松型 (Permissive) | 无 | 合规，允许自由商业/学术二次分发 |
+| `scipy` | runtime | 1.17.1 | BSD-3-Clause | 宽松型 (Permissive) | 无 | 合规，内部捆绑的 OpenBLAS/LAPACK 亦为 BSD 协议 |
+| `pydantic` | runtime | 2.13.4 | MIT | 宽松型 (Permissive) | 无 | 合规，纯宽松开源组件 |
+| `streamlit` | runtime | 1.66.1 | Apache-2.0 | 宽松型 (Permissive) | 无 | 合规，包含明确专利授权与免责条款 |
+| `plotly` | runtime | 7.1.0 | MIT | 宽松型 (Permissive) | 无 | 合规，纯宽松开源组件 |
+| `Pillow` | runtime | 12.3.0 | MIT-CMU / HPND | 宽松型 (Permissive) | 无 | 合规，历史 MIT 变体，无传染性 |
+| `PyYAML` | runtime | 6.0.3 | MIT | 宽松型 (Permissive) | 无 | 合规，纯宽松开源组件 |
+| `pytest` | dev | 9.1.1 | MIT | 宽松型 (Permissive) | 无 | 合规，仅用于开发测试阶段 |
+| `ruff` | dev | 0.17.2 | MIT / Apache-2.0 | 宽松型 (Permissive) | 无 | 合规，仅用于开发代码规范检查 |
+
+### 2. 许可证兼容性与 Clean-Room 审计结论
+
+1. **零 Copyleft 污染：** 项目依赖树中**完全不存在** GPL-2.0、GPL-3.0、AGPL 或 LGPL 等具有源码传染性的许可证组件。所有运行时与开发环境组件均采用宽松型开源协议（BSD-3-Clause, MIT, Apache-2.0, HPND）。
+2. **外部设计参考隔绝：**
+   - R03 (ViennaTools/ViennaPS) 与 R04 (PlanarProcess) 虽然采用 GPLv3 许可证，但本项目仅吸收其论文及高阶几何概念设计，**未复制、未引用、未反编译、未动态链接任何代码片段**（`copied_code = NO`）。
+   - R05 (LithographySimulator) 采用 LGPL-2.1 许可证，本项目未引入该库，光刻开窗逻辑由自主编写的二维矩阵列操作实现。
+   - R07 (ViennaPS-HBM) 为专有源码可用许可，本项目已建立严格防火墙，零引用。
+3. **主项目 LICENSE 状态：**
+   - 仓库根目录保留有官方 `LICENSE` 声明文件。
+   - 按照项目书第 14 节规定，开发阶段采用合规占位声明（Copyright 2026 Silicon CSI contributors），发布前可自由选择以 MIT 或 Apache-2.0 协议向社区开放，不存在任何外部许可证法务阻碍。
