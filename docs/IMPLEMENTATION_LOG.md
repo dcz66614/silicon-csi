@@ -2051,3 +2051,109 @@ read `data/results`, and TEST is refused by this evaluator. Judged
 non-blocking under the project's truth-isolation scope. If benchmark reports
 are ever shared, strip the per-case truth fields and seeds and keep only the
 aggregate counts of spec 11.5.
+
+## P5 / T22 / 2026-10-25
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:**
+   `configs/frozen_v1.yaml` records the parameters the T18 VAL run accepted.
+   T23 should pass that file to `benchmark --config`. The numbers are the
+   spec defaults: grid 128x96, `max_simulations` 300, inspection budget 8,
+   label-flip 0.02, height sigma 1.0, H0 prior 0.10, out-of-model image
+   disagreement 0.15, height slack 2 cells, ambiguous gap of one height cell,
+   and no temperature. Each value has a comment naming where it came from.
+   `tests/integration/test_boundary_stress.py` locks those numbers to the
+   code and to `configs/standard.yaml`, and it refuses the TEST seed range
+   before any case is built. The same file stresses the legal fault limits,
+   an empty and an exhausted probe budget, a no-fault DEV case, the smallest
+   accepted grid, and invalid configs. `src/silicon_csi/cli.py` treats a
+   YAML parse error on `generate` and `benchmark` as invalid input.
+   `uv.lock` was regenerated and did not change.
+
+2. **Minimal runnable command:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli diagnose --case-id DEV-000 --base <case-root> --recipe recipes/via_basic_v1.json --out <out> --max-simulations 300
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli benchmark --config configs/frozen_v1.yaml --out <out>
+   ```
+
+   The second command is the T23 entry. On this ticket it must exit 2.
+
+3. **Real test and quality results:** 12 new tests. The full suite was
+   `696 passed in 174.03s (0:02:54)`. `ruff check .` printed
+   `All checks passed!`. `ruff format --check .` printed
+   `83 files already formatted`.
+
+4. **Positive and negative concrete results:** diagnosis was measured on
+   this machine before any timing-related edit. CPU is a 13th Gen Intel
+   Core i7-13650HX (20 logical processors, AMD64). OS is Windows
+   10.0.26200 (`platform` reports `Windows-10-10.0.26200-SP0`). Python is
+   3.11.15 from `C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe`.
+   The measured commit is `fd2739cb2584a0cc0d00f2ae05e28d490bee3dad`.
+   The via recipe enumerates 106 hypotheses. `max_simulations` was 300 and
+   `search_truncated` was false, so the full candidate list was scored.
+   The grid is 128x96.
+
+   Passive `diagnose` elapsed_ms from `diagnosis.json`:
+
+   | case | seed | elapsed_ms | CLI wall_s | status |
+   | --- | --- | --- | --- | --- |
+   | DEV-000 NO_FAULT | 0 | 1181.6349000000628 | 1.777427799999714 | ok, top candidate H0 |
+   | DEV-001 MASK_SHIFT | 1 | 1172.646300001361 | 1.8132130999983929 | ok |
+   | DEV-004 PARTICLE_BLOCK | 4 | 1146.2172999999893 | 1.7127080999998725 | ok, ambiguous |
+
+   Mean of those three elapsed_ms values is 1166.8328333338044. The
+   slowest is 1181.6 ms.
+
+   Active benchmark `Full` elapsed_ms, `configs` seeds 10000-10004,
+   command wall 12.092053100001067 s, exit 0, stdout
+   `VAL n_total=5 Full Top1=1.0`. The report mean is
+   1205.0042599992594 ms.
+
+   | case | category | Full elapsed_ms |
+   | --- | --- | --- |
+   | VAL-10000 | NO_FAULT | 1235.2518999978201 |
+   | VAL-10001 | MASK_SHIFT | 1115.489499999967 |
+   | VAL-10002 | OVERETCH | 1265.8941999980016 |
+   | VAL-10003 | UNDERDEPOSIT | 1261.7772999983572 |
+   | VAL-10004 | PARTICLE_BLOCK | 1146.608400002151 |
+
+   The slowest case is 1265.9 ms. The 15 s target holds, so the diagnosis
+   loop was not changed. `benchmark --config configs/frozen_v1.yaml` exited
+   2 with `TEST seeds 20000-20099 are not run by this evaluator` and did
+   not create the output directory. A benchmark YAML of `schema_version: [`
+   exited 2 with a parser error and did not create the output directory.
+   `uv lock` resolved 51 packages in 0.71 ms with CPython 3.12.13 and left
+   `uv.lock` byte-for-byte unchanged.
+
+5. **Deviations from the blueprint:** The via recipe's complete candidate
+   list is 106, so the timing above is that full search under the 300
+   budget, not a padded 300-candidate set. `diagnose` still reads the code
+   constants and `configs/standard.yaml`; `configs/frozen_v1.yaml` is the
+   record T23 must pass in, and the new test fails if those copies drift.
+   A YAML parse error on `generate` and `benchmark` now exits 2. It
+   previously fell through to exit 5. The schema accepts any positive grid.
+   The new test runs 1x1, the smallest via grid that still holds the
+   opening (80x64), and 256x192. A 1x1 grid with `substrate_start_z` 1 has
+   no silicon cell, because silicon starts at that row and the only row is
+   z=0. Golden digests were not changed. TEST was not run.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+696 passed in 174.03s (0:02:54)
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+83 files already formatted
+
+positive DEV-000 elapsed_ms 1181.6349000000628 status ok top H0 hypotheses 106
+positive VAL Full mean_elapsed_ms 1205.0042599992594 slowest 1265.8941999980016
+negative frozen_benchmark 2 TEST seeds 20000-20099 are not run by this evaluator out_exists False
+negative bad_yaml 2 parser error out_exists False
+```

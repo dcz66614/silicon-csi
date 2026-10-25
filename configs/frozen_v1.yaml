@@ -1,0 +1,43 @@
+# Frozen parameters for the T23 TEST run.
+# T23 should pass this file to `benchmark --config`. Do not retune it from
+# TEST seeds 20000-20099. This ticket does not run those seeds.
+#
+# VAL evidence these values were accepted on is T18, seeds 10000-10099,
+# Full Top1 1.0, commit bb91d7e9f35efe79c1581447e9a223b372780aca (the parent
+# of the T18 commit; the run was recorded before that commit). No temperature
+# was fit. The numbers below are the spec defaults that run was scored with.
+schema_version: "1.0"
+profile: test
+seeds:
+  start: 20000 # spec 7.4 TEST range; refused until T23
+  end: 20099
+difficulty: standard # configs/standard.yaml, the profile VAL used
+max_simulations: 300 # spec 8.1 and configs/bench_val.yaml
+inspection_budget: 8 # spec 8.4 / 11.4 and configs/standard.yaml
+simulation:
+  width: 128 # spec 6.1 default grid
+  height: 96
+  substrate_start_z: 64
+observation:
+  image_shape: [48, 64] # spec 7.2 64x48 downsample, stored as (height, width)
+  label_flip_probability: 0.02 # spec 7.2
+  height_sigma: 1.0 # spec 8.2, sigma = 1 cell
+  public_height_probe_x: [16, 32, 48, 64, 80, 96] # spec 9.2
+priors:
+  h0: 0.10 # spec 8.2; hypotheses.H0_PRIOR; not refit after VAL
+  fault_mass: 0.90 # split equally across the four fault families, then by candidate count
+thresholds:
+  # diagnostics.infer._OUT_OF_MODEL_IMAGE_DISAGREEMENT. Compared as
+  # max(this value, 5 * label_flip_probability). Not changed after VAL.
+  out_of_model_image_disagreement: 0.15
+  # diagnostics.infer._HEIGHT_SLACK_CELLS.
+  height_slack_cells: 2.0
+  # diagnostics.infer._near_equivalent: |NLL gap| <= 1 / (2 * height_sigma^2).
+  ambiguous_rule: one_height_cell
+calibration:
+  temperature: null # T18 scorer: "No temperature was fit."
+bootstrap:
+  B: 1000 # spec 11.5
+  seed: 20261023
+  unit: case
+  ci: 0.95

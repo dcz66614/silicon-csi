@@ -269,7 +269,7 @@ def _generate_command(args: argparse.Namespace) -> int:
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    except (ValueError, ValidationError, OSError) as exc:
+    except (ValueError, ValidationError, OSError, yaml.YAMLError) as exc:
         return _input_error(exc)
     except Exception as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
@@ -287,7 +287,7 @@ def _benchmark_command(args: argparse.Namespace) -> int:
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)
         return 4
-    except (ValueError, ValidationError, OSError) as exc:
+    except (ValueError, ValidationError, OSError, yaml.YAMLError) as exc:
         return _input_error(exc)
     except Exception as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
