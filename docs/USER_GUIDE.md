@@ -56,9 +56,9 @@ Access the application at `http://localhost:8501` in any standard web browser. T
 |   SILICON CSI    |  Investigation: CASE-001                                  |
 |   Workbench      |  [Target vs Obs]   [Candidate Ranking]   [Counterfactual] |
 +------------------+-----------------------------------------------------------+
-| (o) Home         |  Rank 1: MASK_SHIFT at S03 (shift=6)  Loss: 0.012  Wt: 98.6%  |
-| ( ) Timeline     |  Rank 2: OVERETCH at S04 (depth=4)    Loss: 0.284  Wt:  1.2%  |
-| ( ) Compare      |  Rank 3: UNDERDEPOSIT at S01 (th=4)   Loss: 0.410  Wt:  0.2%  |
+| (o) Home         |  Rank 1: MASK_SHIFT S03 mask_shift=6  loss 413.711  weight 100% |
+| ( ) Timeline     |  Rank 2: MASK_SHIFT S03 mask_shift=5  loss 445.380  weight 0%   |
+| ( ) Compare      |  Rank 3: MASK_SHIFT S03 mask_shift=4  loss 466.492  weight 0%   |
 | ( ) Investigation|  ---------------------------------------------------------|
 |                  |  [Request Inspection Probe]   [Submit & Reveal Truth]     |
 | [Truth Firewall] |                                                           |
@@ -76,14 +76,14 @@ Access the application at `http://localhost:8501` in any standard web browser. T
 
 ### 2.2 Fabrication Timeline (Nominal Process)
 - Visualizes the 8-step fabrication flow for `recipes/via_basic_v1.json`:
-  - `S00: INIT` (Silicon substrate baseline)
-  - `S01: DEPOSIT` (16 cells of $\text{SiO}_2$ dielectric)
-  - `S02: COAT` (16 cells of organic photoresist)
-  - `S03: PATTERN` (Lithographic opening from column 48 to 80)
-  - `S04: ETCH` (Anisotropic dry etch removing 16 cells of exposed oxide)
-  - `S05: STRIP` (Photoresist ashing)
-  - `S06: DEPOSIT` (20 cells of tungsten contact metal)
-  - `S07: CMP` (Chemical-mechanical planarization cut at stop row $z=48$)
+  - `S00: INIT` (substrate starts at $z = 64$)
+  - `S01: DEPOSIT` (12 cells of oxide)
+  - `S02: COAT` (3 cells of resist)
+  - `S03: PATTERN` (opening from column 48 to 80)
+  - `S04: ETCH` (depth 12)
+  - `S05: STRIP`
+  - `S06: DEPOSIT` (14 cells of metal)
+  - `S07: CMP` (stop row $z = 52$, target metal)
 - Select any step in the radio menu to view its high-resolution cross-section and exact JSON parameters.
 
 ### 2.3 Target vs Observation
@@ -96,19 +96,19 @@ Access the application at `http://localhost:8501` in any standard web browser. T
 The primary failure analysis environment:
 1. **Initial Observation & Height Profile:** View the downsampled public micrograph and non-destructive surface height scan.
 2. **Physical Inspection Probes:**
-   - Spend credits from the case budget (default 8.0 units) to order targeted metrology:
-     - `HEIGHT_PROBE` (2.0 credits): Pinpoint surface elevation at column $x$.
-     - `WINDOW_SCAN` (3.0 credits): Measure opening width and alignment bounds.
-     - `MATERIAL_PROBE` (1.0 credit): Identify discrete material code at point $(x, z)$.
+   - Spend credits from the case budget (default 8) to order a probe:
+     - `HEIGHT_PROBE` (1 credit): surface height at column $x$.
+     - `WINDOW_SCAN` (2 credits): a width-16 material window centered at $x$.
+     - `MATERIAL_PROBE` (1 credit): material code at $(x, z)$.
 3. **Automated Bayesian Candidate Ranking:**
    - Evaluates nominal process ($H_0$) and all parameterized single-fault candidates.
-   - Shows ranked Top-3 hypotheses with loss, posterior probability weight, and supporting physical evidence.
+   - Shows ranked Top-3 hypotheses with loss, uncalibrated relative weight, and evidence tags.
    - Ambiguity warning triggers automatically if multiple candidates exhibit close likelihood fits.
 4. **Counterfactual Virtual Replay:**
    - Click any candidate to simulate its causal trajectory:
      - *Candidate Anomaly World:* Confirms the hypothesized fault generates the observed defect.
      - *Repaired World:* Replays the process with the hypothesized fault counteracted.
-     - *Target Residual:* Verifies whether the repair restores nominal contact via geometry ($\text{TargetError} = 0.0$).
+     - *Target Residual:* Reports the cell mismatch against the nominal grid before and after the repair.
 5. **Submit & Reveal:**
    - Lock in your diagnostic conclusion. Once submitted, the system queries the independent scorer and reveals the ground truth (`PrivateTruth`) to confirm whether the diagnosis was correct.
 
@@ -118,50 +118,45 @@ The primary failure analysis environment:
 
 This example walks through the complete forensic analysis of `CASE-001`.
 
+The numbers below are from one real run: seed 1, `fault_for` on that seed, `generate_case` for `CASE-001`, `diagnose`, one `HEIGHT_PROBE`, a second `diagnose`, `replay_counterfactual`, and `grade`.
+
 ### Step 1: Open Case and Review Anomaly
-Open `CASE-001` in the workbench. In **Target vs Observation**, compare the golden target with the public observation:
-- The nominal via contact is centered symmetrically at $x \in [48, 80]$.
-- In `CASE-001`, the metallic contact plug is visibly shifted to the right, showing asymmetry.
+Open `CASE-001`. The nominal final grid is 128 cells wide and 96 cells tall, so its array shape is $96 \times 128$. The public image array shape is $48 \times 64$. That image uses label-flip probability 0.02 and height sigma 1.0. The fault is not shown on this page.
 
-### Step 2: Formulate Hypotheses
-Three potential failure mechanisms could explain lateral asymmetry or opening deviation:
-- **Hypothesis A:** Photolithography mask misalignment during step S03 (`MASK_SHIFT`).
-- **Hypothesis B:** Asymmetric etch breakthrough or overetch during step S04 (`OVERETCH`).
-- **Hypothesis C:** Non-uniform dielectric deposition during step S01 (`UNDERDEPOSIT`).
+### Step 2: Run the Diagnosis
+`diagnose` on the published observations is not ambiguous. The top three candidates are parameter variants of the same family:
 
-### Step 3: Dispatch Active Inspection Probe
-To disambiguate between mask shift and etch anomalies without exceeding budget:
-1. Select probe type `HEIGHT_PROBE`.
-2. Target coordinate $x = 48$ (the nominal left edge of the via contact window).
-3. Click **Request inspection**.
-4. Result:
-   - Incurred cost: 2.0 credits. Remaining budget: 6.0 credits.
-   - Observed surface height $z(48) = 48.0$.
-   - Material probe indicates dielectric oxide remains intact at $x = 48$, confirming the opening shifted away from this coordinate.
+- **Rank 1:** `MASK_SHIFT` on `S03`, `{"mask_shift": 6}`. Loss `413.711`. Relative weight `100%`.
+- **Rank 2:** `MASK_SHIFT` on `S03`, `{"mask_shift": 5}`. Loss `445.380`. Relative weight `0%`.
+- **Rank 3:** `MASK_SHIFT` on `S03`, `{"mask_shift": 4}`. Loss `466.492`. Relative weight `0%`.
 
-### Step 4: Run Bayesian Diagnosis
-Examine the automated ranking table:
-- **Rank 1:** `MASK_SHIFT` on step `S03` with parameters `{"mask_shift": 6}`.
-  - Negative Log-Likelihood Loss: `0.012`
-  - Relative Weight: `98.6%`
-  - Evidence: Exact match on opening boundaries and profilometry elevation.
-- **Rank 2:** `OVERETCH` on step `S04`. Loss: `0.284`, Weight: `1.2%`.
-- **Rank 3:** `UNDERDEPOSIT` on step `S01`. Loss: `0.410`, Weight: `0.2%`.
+Relative weight is an uncalibrated model weight. The diagnoser does not suggest a next probe.
 
-### Step 5: Counterfactual Causality Verification
-Click **Counterfactual Replay** for Candidate #1 (`MASK_SHIFT` $shift = 6$):
-1. **Anomaly World:** Replays step S03 with $shift = +6$. The simulated cross-section matches the observed defect with zero residual error.
-2. **Repaired World:** Replays the entire process with the $+6$ shift removed (intervening to set shift to 0).
-3. **Discrepancy Metrics:**
-   - $\text{TargetError} = 0.000000$ cells (zero defect residual).
-   - $\text{MetalIoU} = 1.0000$ (perfect metallic contact reconstruction).
-4. **Causal Verdict:** Removing the lithographic shift completely eliminates the defect. The hypothesis is causally proven.
+### Step 3: Measure the Nominal Opening
+The recipe PATTERN opening starts at column 48. One `HEIGHT_PROBE` there is a real `ObservationService` request, not a suggested check:
 
-### Step 6: Submit and Reveal Ground Truth
-Click **Submit conclusion** with Candidate #1. The reveal banner unlocks:
-- **Submitted Diagnosis:** `MASK_SHIFT` at `S03` (`mask_shift: 6`)
-- **True Ground Truth:** `MASK_SHIFT` at `S03` (`mask_shift: 6`)
-- **Outcome:** **MATCH — CORRECT DIAGNOSIS**
+- Value: `55`
+- Cost: `1`
+- Remaining budget: `7`
+
+A second `diagnose` keeps the same top candidate. Its loss is `418.211` and its relative weight is still `100%`. Ranks 2 and 3 stay `mask_shift` 5 and 4, with losses `449.880` and `470.992`.
+
+### Step 4: Counterfactual Replay
+Replay the post-probe top candidate through `simulate`:
+
+- Hypothesis fit loss: `414.640`
+- Nominal fit loss: `594.096`
+- Target error before repair: `0.011719` (144 cells)
+- Target error after repair: `0` (0 cells)
+- `delta_error`: `0.011719`
+- `root_cause_supported`: `True`
+
+### Step 5: Submit and Reveal
+Submit that ranking. `grade` compares it with `PrivateTruth.true_hypothesis`:
+
+- **Submitted:** `MASK_SHIFT` `S03` `{"mask_shift": 6}`
+- **Revealed truth:** `MASK_SHIFT` `S03` `{"mask_shift": 6}`
+- **Scorer:** `top1_hit` true, `top3_hit` true, status `ok`
 
 ---
 

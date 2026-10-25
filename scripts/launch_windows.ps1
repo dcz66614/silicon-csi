@@ -1,4 +1,5 @@
 $ErrorActionPreference = "Stop"
+Set-Location -LiteralPath (Join-Path $PSScriptRoot "..")
 
 if (-not (Test-Path -LiteralPath ".venv\Scripts\python.exe")) {
     Write-Error "Missing .venv. Run: uv sync --extra dev"

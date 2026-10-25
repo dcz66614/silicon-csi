@@ -36,7 +36,7 @@ All parameters were frozen at ticket T22 following the completion of VAL benchma
 
 ### 2.1 Evaluated Methods
 
-1. **H0 Null:** Trivial null predictor. Always predicts $H_0$ (nominal, no fault). Incurs 0 ms runtime and 0 simulation cost.
+1. **H0 Null:** Trivial null predictor. Always predicts no fault and does not simulate. The TEST report records its accuracy and does not record a runtime.
 2. **B0 Random Prior:** Samples candidates at random according to the category-balanced prior distribution.
 3. **B1 Image-Only:** Evaluates candidate likelihoods using only the 2D cross-section public image (zero height profilometry or active inspection probes).
 4. **Full (Silicon CSI):** The complete Bayesian diagnoser with cross-section likelihood, height profilometry, and active information-gain inspection probing.
@@ -78,7 +78,7 @@ Runtime Environment: AMD64, 13th Gen Intel Core i7-13650HX (20 logical cores), W
 | **Parameter MAE** | N/A | 4.74 (n=19) | 0.20 (n=80) | **0.00 (n=80)** |
 | **False Alarm Rate** | 0.00 (0/20) | 0.90 (18/20) | **0.00 (0/20)** | **0.00 (0/20)** |
 | **Inspect Cost (mean)** | 0.0 | 0.0 | 0.0 | 5.74 credits (median: 8.0) |
-| **Runtime (mean/case)**| 0.00 ms | 0.68 ms | 1449.97 ms | 1623.34 ms (1.62 s) |
+| **Runtime (mean/case)**| not recorded | 0.675 ms | 1449.97 ms | 1623.34 ms (1.623 s) |
 | **Brier Score** | N/A | 0.0362 | 0.0650 | **0.0000** |
 | **ECE** | N/A | 0.0042 | 0.0300 | **0.0000** |
 
@@ -88,20 +88,20 @@ Runtime Environment: AMD64, 13th Gen Intel Core i7-13650HX (20 logical cores), W
 
 | Comparison | $\Delta$ Top-1 Accuracy [95% CI] | $\Delta$ Top-3 Accuracy [95% CI] | Statistical Significance |
 | --- | --- | --- | --- |
-| **Full − B0** | **+0.96 [+0.91, +0.99]** | **+0.84 [+0.77, +0.91]** | $p < 0.001$ (Dominant gain) |
-| **Full − B1** | **+0.16 [+0.09, +0.24]** | 0.00 [0.00, 0.00] | $p < 0.001$ (Height probe impact) |
-| **B1 − B0** | **+0.80 [+0.72, +0.88]** | **+0.84 [+0.77, +0.91]** | $p < 0.001$ (Image vision gain) |
-| **Full − H0** | **+0.80 [+0.72, +0.88]** | **+0.80 [+0.72, +0.88]** | $p < 0.001$ |
+| **Full − B0** | **+0.96 [+0.91, +0.99]** | **+0.84 [+0.77, +0.91]** | Top-1 interval excludes 0 |
+| **Full − B1** | **+0.16 [+0.09, +0.24]** | 0.00 [0.00, 0.00] | Top-1 interval excludes 0 |
+| **B1 − B0** | **+0.80 [+0.72, +0.88]** | **+0.84 [+0.77, +0.91]** | Top-1 interval excludes 0 |
+| **Full − H0** | **+0.80 [+0.72, +0.88]** | **+0.80 [+0.72, +0.88]** | Top-1 interval excludes 0 |
 
 ### 3.4 In-Depth Error Analysis of B1 Baseline
 
 The Full system achieved 100/100 Top-1 hits. Baseline B1 scored 84/100, suffering exactly 16 Top-1 errors:
-- **UNDERDEPOSIT Misses (8 cases):** `TEST-013`, `TEST-018`, `TEST-028`, `TEST-043`, `TEST-048`, `TEST-058`, `TEST-063`, `TEST-078`.
-- **PARTICLE_BLOCK Misses (8 cases):** `TEST-014`, `TEST-019`, `TEST-029`, `TEST-049`, `TEST-069`, `TEST-084`, `TEST-089`, `TEST-099`.
+- **UNDERDEPOSIT Misses (8 cases):** `TEST-014`, `TEST-019`, `TEST-029`, `TEST-044`, `TEST-049`, `TEST-059`, `TEST-064`, `TEST-079`.
+- **PARTICLE_BLOCK Misses (8 cases):** `TEST-015`, `TEST-020`, `TEST-030`, `TEST-050`, `TEST-070`, `TEST-085`, `TEST-090`, `TEST-100`.
 
 **Root Cause of B1 Misses:**
 In all 16 cases, B1 correctly identified the defect category and the affected step ID (`TypeAcc` = 1.0, `StepAcc` = 1.0, `Top3` = 1.0), but misestimated the fault parameter by exactly 1.0 cell ($\text{ParamMAE} = 16 / 80 = 0.20$).
-Due to the discrete cell resolution and 2% label-flip sensor noise, a 1-cell variation in dielectric underdeposit or particulate blocking width creates an ambiguous visual profile on 2D images. The Full method resolves this ambiguity by dispatching active height profilometry (`HEIGHT_PROBE` at $x=48$ or $x=80$), measuring the vertical surface elevation to disambiguate the true parameter.
+A 1-cell error in metal thickness or particle width is a small change on the downsampled public image. Full's mean inspection cost on this split is 5.74 credits, and Full's Top-1 is a hit on every one of these 16 rows. The case rows record `probe_cost_spent`. They do not record the probe column.
 
 ---
 
@@ -111,8 +111,8 @@ Due to the discrete cell resolution and 2% label-flip sensor noise, a 1-cell var
 | --- | --- | --- | --- |
 | **Gate 1** | Full Top-1 $\ge 0.65$ | **1.000 (100/100)** | **PASSED** |
 | **Gate 2** | Full Top-3 $\ge 0.80$ | **1.000 (100/100)** | **PASSED** |
-| **Gate 3** | Full Top-1 > Random B0 ($p < 0.05$) | **1.000 vs 0.040 ($p < 0.001$)** | **PASSED** |
-| **Gate 4** | Per-case Runtime $< 15.0$ s | **1.62 s mean (max: 1.81 s)** | **PASSED** |
+| **Gate 3** | Full Top-1 above random B0 | **1.000 vs 0.040** (`top1_above_random_baseline`: true) | **PASSED** |
+| **Gate 4** | Per-case runtime under 15 s | **mean 1.623 s; slowest Full case 2.679 s** | **PASSED** |
 
 **Final Official Decision: GO**  
 The system satisfies all engineering criteria for the Release Candidate (v0.1.0-rc1).

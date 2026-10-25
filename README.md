@@ -33,7 +33,7 @@ Individual high-resolution annotated screenshots are available in [`assets/demo_
 - `01_home_screen.png`: Local workbench, case index, and offline verification banner.
 - `02_fabrication_timeline.png`: Step-by-step nominal process evolution (S00 INIT through S07 CMP).
 - `03_target_vs_observation.png`: Side-by-side comparison of golden target vs noisy observed defect.
-- `04_diagnosis_and_probe.png`: Bayesian hypothesis ranking table and active height probe execution.
+- `04_diagnosis_and_probe.png`: Candidate ranking and the height reading taken at the pattern opening.
 - `05_counterfactual_replay.png`: 4-panel causal verification (Anomaly, Replayed Fault, Repaired World, Design Target).
 - `06_benchmarks_and_reveal.png`: Truth reveal match and 100-case frozen TEST evaluation summary.
 
@@ -45,14 +45,14 @@ All diagnostic algorithms and frozen parameters (`configs/frozen_v1.yaml`) were 
 
 | Method | Top-1 Accuracy [95% CI] | Top-3 Accuracy [95% CI] | False Alarm Rate | Mean Runtime |
 | --- | --- | --- | --- | --- |
-| **Full (Silicon CSI)** | **1.00 (100/100) [1.00, 1.00]** | **1.00 (100/100) [1.00, 1.00]** | **0.00 (0/20)** | **1.62 s / case** |
-| **B1 (Image-Only)** | 0.84 (84/100) [0.76, 0.91] | 1.00 (100/100) [1.00, 1.00] | 0.00 (0/20) | 1.45 s / case |
-| **B0 (Random Prior)** | 0.04 (4/100) [0.01, 0.09] | 0.16 (16/100) [0.09, 0.23] | 0.90 (18/20) | 0.01 s / case |
-| **H0 (Null Predictor)**| 0.20 (20/100) [0.12, 0.28] | 0.20 (20/100) [0.12, 0.28] | 0.00 (0/20) | 0.00 s / case |
+| **Full (Silicon CSI)** | **1.00 (100/100) [1.00, 1.00]** | **1.00 (100/100) [1.00, 1.00]** | **0.00 (0/20)** | **1.623 s / case** |
+| **B1 (Image-Only)** | 0.84 (84/100) [0.76, 0.91] | 1.00 (100/100) [1.00, 1.00] | 0.00 (0/20) | 1.450 s / case |
+| **B0 (Random Prior)** | 0.04 (4/100) [0.01, 0.09] | 0.16 (16/100) [0.09, 0.23] | 0.90 (18/20) | 0.675 ms / case |
+| **H0 (Null Predictor)**| 0.20 (20/100) [0.12, 0.28] | 0.20 (20/100) [0.12, 0.28] | 0.00 (0/20) | not recorded |
 
 *Key Findings:*
 - **Height Metrology Closes Visual Ambiguity:** Baseline B1 misses 16 cases (Top-1 = 0.84) on `UNDERDEPOSIT` and `PARTICLE_BLOCK` where 2D sensor noise obscures 1-cell height variations. The Full system uses active height probes (average cost 5.74 credits) to eliminate all 16 parameter errors, reaching 100% Top-1 accuracy.
-- **Section 11.4 Acceptance Decision:** Full Top-1 $\ge 0.65$ (PASS), Full Top-3 $\ge 0.80$ (PASS), Full significantly beats B0 ($p < 0.001$, PASS), Runtime $< 15.0$ s (PASS) $\rightarrow$ **Official Decision: GO**.
+- **Section 11.4 Acceptance Decision:** The TEST v2 report gates are true: Full Top-1 1.00 is at least 0.65, Full Top-3 1.00 is at least 0.80, and Full Top-1 is above B0 Top-1 0.04. Mean Full runtime is 1.623 s, inside the 15 s target. The report's decision is **Go**.
 - *Disclosure:* Initial TEST v1 and final TEST v2 records are both preserved in `data/results/`. See [`docs/BENCHMARK_PROTOCOL.md`](docs/BENCHMARK_PROTOCOL.md) for complete details.
 
 ---

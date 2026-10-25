@@ -22,7 +22,7 @@ result = simulate(recipe, config=None, overrides=None)
 - **Arguments:**
   - `recipe: Recipe`: Validated nominal recipe specification.
   - `config: SimulationConfig | None`: Optional grid configuration. If provided, must match `recipe.simulation` identically; discrepancies raise `ValueError`.
-  - `overrides: Mapping[str, Step | StepOverride] | None`: Optional mapping of step IDs to replacement steps or `StepOverride` instances.
+  - `overrides: Mapping[str, Step | StepOverride | FaultSpec] | FaultSpec | None`: Optional per-step replacements, or one `FaultSpec` applied to its step.
 - **Returns:** `SimulationResult`
   - `recipe_id: str`: Recipe identifier.
   - `config: SimulationConfig`: Frozen simulation configuration.
@@ -65,14 +65,14 @@ All models inherit from Pydantic `BaseModel` with `extra="forbid"`.
   - `case_id: str`: e.g., `"CASE-001"`, `"DEV-000"`, `"VAL-001"`, `"TEST-001"`.
   - `recipe_id: str`: Foreign key to nominal recipe.
   - `simulation: PublicSimulationConfig`: Carries `width`, `height`, `substrate_start_z`. (Seed field is strictly forbidden).
-  - `allowed_probes: list[str]`: Permitted probe types.
-  - `inspection_budget: float`: Maximum probe credit allowance.
+  - `allowed_probes: tuple[str, ...]`: Permitted probe types.
+  - `inspection_budget: int`: Maximum probe credit allowance. The default is 8.
   - `public_image_file: PublicRelativePath`: Relative path to downsampled cross-section PNG.
   - `published_observations_file: PublicRelativePath`: Relative path to public observations JSON.
 - `PrivateTruth`:
   - `case_id: str`: Matches corresponding `PublicCase`.
+  - `true_hypothesis: FaultSpec | None`: Injected fault, or `None` for a nominal case.
   - `master_seed: int`: Root PRNG seed.
-  - `fault_spec: FaultSpec | None`: Injected fault, or `None` for nominal cases.
   - `identifiability_tag: str`: `"identifiable"`, `"nonidentifiable"`, or `"requires_validation"`.
   - `golden_final_grid_sha256: str`: Digest of nominal golden result.
   - `faulty_final_grid_sha256: str`: Digest of simulated anomaly result.
@@ -80,18 +80,30 @@ All models inherit from Pydantic `BaseModel` with `extra="forbid"`.
 ### 2.2 Case Generation & Storage
 
 ```python
+from pathlib import Path
+import tempfile
+
 from silicon_csi.cases.generator import generate_case
-from silicon_csi.cases.storage import save_case, load_public_case, load_private_truth
+from silicon_csi.cases.recipes import load_recipe
+from silicon_csi.cases.schema import FaultSpec
+from silicon_csi.cases.storage import load_private_truth, load_public_case, save_case
 
-# Generate deterministic case
-case_gen = generate_case(recipe, case_id="CASE-001", seed=1, fault=fault_spec)
+recipe = load_recipe("recipes/via_basic_v1.json")
+fault_spec = FaultSpec(
+    step_id="S03",
+    fault_type="MASK_SHIFT",
+    parameters={"mask_shift": 4},
+)
+case_gen = generate_case(recipe, "EXAMPLE-001", 1, fault_spec)
+assert case_gen.bundle.private_truth.true_hypothesis == fault_spec
 
-# Persist to disk
-save_case(case_gen.bundle, case_gen.observations, base=".")
-
-# Load public vs private halves
-pub = load_public_case("CASE-001", base=".")
-truth = load_private_truth("CASE-001", base=".")  # Allowed only by evaluation layer!
+with tempfile.TemporaryDirectory() as base:
+    save_case(case_gen.bundle, case_gen.observations, base=base)
+    pub = load_public_case("EXAMPLE-001", base=base)
+    truth = load_private_truth("EXAMPLE-001", base=base)
+    assert pub.case_id == "EXAMPLE-001"
+    assert truth.true_hypothesis.parameters["mask_shift"] == 4
+    assert (Path(base) / "data" / "cases" / "EXAMPLE-001" / "public.json").is_file()
 ```
 
 ---
@@ -101,54 +113,79 @@ truth = load_private_truth("CASE-001", base=".")  # Allowed only by evaluation l
 ### 3.1 Hypothesis Enumeration & Diagnosis
 
 ```python
-from silicon_csi.diagnostics.infer import enumerate_hypotheses, diagnose, PublicObservations
+from silicon_csi.diagnostics.hypotheses import enumerate_hypotheses
+from silicon_csi.diagnostics.infer import PublicObservations, diagnose
 
-# Enumerate all valid hypotheses for the nominal recipe
-hypotheses = enumerate_hypotheses(recipe)
+space = enumerate_hypotheses(recipe)
+assert space.hypotheses
 
-# Wrap public inputs
-obs = PublicObservations(image=public_image_array, records=observation_records)
-
-# Execute Bayesian ranking
-report = diagnose(public_case, obs, max_simulations=300, recipe=recipe)
+obs = PublicObservations(
+    image=case_gen.observations.image,
+    records=case_gen.observations.observations,
+)
+report = diagnose(case_gen.bundle.public_case, obs, max_simulations=300, recipe=recipe)
+assert report.top_candidates
 ```
 
 - **Returns:** `DiagnosisReport`
   - `case_id: str`: Case identifier.
-  - `top_candidates: list[CandidateHypothesis]`: Sorted candidates (minimum 3).
-  - `ambiguous: bool`: True if top candidates exhibit near-identical posterior loss ($\Delta < threshold$).
-  - `out_of_model: bool`: True if best candidate fit loss exceeds anomaly threshold.
-- `CandidateHypothesis`:
+  - `top_candidates: tuple[TopCandidate, ...]`: One to three candidates, lowest loss first.
+  - `ambiguous: bool`: True when the top two losses are within one height cell.
+  - `status: str`: `"ok"`, `"out_of_model"`, or `"undetermined"`.
+  - `suggested_next_check`: Set only when `ambiguous` is true.
+- `TopCandidate`:
   - `rank: int`: 1-based rank.
-  - `fault_type: str`: Fault category.
-  - `step_id: str | None`: Step ID (`None` for $H_0$).
-  - `parameters: Mapping[str, Any]`: Fault parameters.
-  - `loss: float`: Negative log-likelihood fit score.
-  - `relative_weight: float`: Softmax normalized posterior probability.
-  - `supporting_evidence: list[str]`: Human-readable justification strings.
+  - `fault_type: str`: `H0` or a fault family.
+  - `step_id: str | None`: Step ID (`None` for `H0`).
+  - `parameters: Mapping[str, int]`: Fault parameters.
+  - `loss: float`: Ranking loss.
+  - `relative_weight: float`: Uncalibrated model weight in `[0, 1]`.
+  - `supporting_evidence: tuple[str, ...]`: Short evidence tags such as `image_fit`.
 
 ### 3.2 Controlled Probing Service (`ObservationService`)
 
 ```python
-from silicon_csi.diagnostics.probes import ObservationService
+from silicon_csi.cases.observation import PROBE_COSTS, ObservationService
+from silicon_csi.core.random import create_rng_streams
+from silicon_csi.core.simulator import simulate
 
-service = ObservationService(public_case, true_grid, rng, budget=8.0)
-record = service.request_probe("HEIGHT_PROBE", x=48)
+nominal = simulate(recipe)
+public_case = case_gen.bundle.public_case
+service = ObservationService(
+    nominal.final_grid,
+    public_case.observation_profile,
+    public_case.inspection_budget,
+    public_case.allowed_probes,
+    create_rng_streams(1).observation,
+)
+record = service.request_probe("HEIGHT_PROBE", 10)
+assert record.cost == PROBE_COSTS["HEIGHT_PROBE"]
+assert service.remaining_budget == public_case.inspection_budget - record.cost
 ```
 
-- Supported probe types and costs:
-  - `HEIGHT_PROBE`: Costs 2.0 credits. Returns surface height elevation $z$ at column $x$.
-  - `WINDOW_SCAN`: Costs 3.0 credits. Returns opening width and boundaries.
-  - `MATERIAL_PROBE`: Costs 1.0 credit. Returns discrete material code at coordinate $(x, z)$.
-- Enforces remaining budget. Attempting a probe exceeding remaining budget raises `ValueError: insufficient budget`.
+`case_gen.observations` is the service `generate_case` already built for the faulty grid. Diagnostics do not construct this object.
+
+- Catalog costs in `PROBE_COSTS`:
+  - `HEIGHT_PROBE`: 1. Returns the surface height at column $x$.
+  - `MATERIAL_PROBE`: 1. Returns the material code at $(x, z)$.
+  - `WINDOW_SCAN`: 2. Returns the material codes in a width-16 window centered at $x$.
+- A probe that costs more than the remaining budget raises `ValueError: inspection budget exhausted`.
 
 ### 3.3 Counterfactual Virtual Repair
 
 ```python
-from silicon_csi.diagnostics.counterfactual import replay_counterfactual, hypothesis_from_mapping
+from silicon_csi.diagnostics.counterfactual import hypothesis_from_mapping, replay_counterfactual
 
-hyp = hypothesis_from_mapping({"fault_type": "MASK_SHIFT", "step_id": "S03", "parameters": {"mask_shift": 6}})
-cf_report = replay_counterfactual(public_case, hyp, observations=obs, recipe=recipe)
+hyp = hypothesis_from_mapping(
+    {"fault_type": "MASK_SHIFT", "step_id": "S03", "parameters": {"mask_shift": 4}}
+)
+cf_report = replay_counterfactual(
+    case_gen.bundle.public_case,
+    hyp,
+    observations=obs,
+    recipe=recipe,
+)
+assert cf_report.same_seed is True
 ```
 
 - **Returns:** `CounterfactualReport`
@@ -160,7 +197,7 @@ cf_report = replay_counterfactual(public_case, hyp, observations=obs, recipe=rec
   - `repair_target_error_after: float`: Residual error after virtual repair.
   - `delta_error: float`: Residual error improvement ($\text{before} - \text{after}$).
   - `defect_cells_before: int`, `defect_cells_after: int`: Number of mismatching cells.
-  - `root_cause_supported: bool`: True if candidate fits anomaly AND repair eliminates defects.
+  - `root_cause_supported: bool`: True when the candidate fits, beats the nominal fit, and repair lowers target error.
 
 ---
 
@@ -169,33 +206,40 @@ cf_report = replay_counterfactual(public_case, hyp, observations=obs, recipe=rec
 Unified stateful service mediating between UI / controllers and core libraries:
 
 ```python
+import shutil
+import tempfile
+from pathlib import Path
+
 from silicon_csi.application import (
-    start_investigation,
-    rank_candidates,
-    run_probe,
     counterfactual_for_candidate,
-    submit_conclusion,
+    rank_candidates,
     reveal_conclusion,
+    run_probe,
+    start_investigation,
+    submit_conclusion,
 )
+from silicon_csi.cases.storage import save_case
 
-# 1. Open case session
-inv = start_investigation("CASE-001")
+with tempfile.TemporaryDirectory() as base:
+    recipe_dir = Path(base) / "recipes"
+    recipe_dir.mkdir()
+    shutil.copy("recipes/via_basic_v1.json", recipe_dir / "via_basic_v1.json")
+    save_case(case_gen.bundle, case_gen.observations, base=base)
+    inv = start_investigation("EXAMPLE-001", base=base)
+    report = rank_candidates(inv)
+    outcome = run_probe(inv, "HEIGHT_PROBE", 10)
+    replay = counterfactual_for_candidate(inv, report.top_candidates[0])
+    submitted = submit_conclusion(inv)
+    revealed = reveal_conclusion(inv)
 
-# 2. Rank candidates (passive or active)
-report = rank_candidates(inv, active=False)
-
-# 3. Request active probe
-inv, record = run_probe(inv, probe="HEIGHT_PROBE", x=48)
-
-# 4. Compute counterfactual replay for selected candidate
-cf = counterfactual_for_candidate(inv, report.top_candidates[0])
-
-# 5. Submit diagnosis conclusion
-inv = submit_conclusion(inv, report.top_candidates[0])
-
-# 6. Reveal ground truth (Only permitted after submission!)
-reveal_data = reveal_conclusion(inv)
+assert outcome["remaining"] == inv.budget - outcome["charged"]
+assert submitted.case_id == "EXAMPLE-001"
+assert replay.case_id == "EXAMPLE-001"
+assert "true_fault" in revealed
+assert "hit" in revealed
 ```
+
+`rank_candidates` takes the open investigation and does not accept an `active` flag. `run_probe` returns one result dict. `submit_conclusion` locks the current ranking and returns that report. `reveal_conclusion` is refused until submit.
 
 ---
 
@@ -206,11 +250,15 @@ reveal_data = reveal_conclusion(inv)
 ```python
 from silicon_csi.evaluation.benchmark import run_benchmark
 
-summary = run_benchmark("configs/bench_val.yaml", out_dir="data/results/val_report", overwrite=True)
+summary = run_benchmark(
+    "configs/bench_val.yaml",
+    "data/results/val_report",
+    overwrite=True,
+)
 ```
 
-- Evaluates four methods simultaneously: `H0`, `B0`, `B1`, and `Full`.
-- Computes metrics per method: Top1, Top3, TypeAcc, StepAcc, ParamMAE, FalseAlarm, InspectCost, Runtime (mean_elapsed_ms), Brier score, ECE.
+- Scores `Full`, `B0`, and `B1` on the split named by the config. A TEST run also records the H0 null, which predicts no fault and does not simulate.
+- Computes metrics per scored method: Top1, Top3, TypeAcc, StepAcc, ParamMAE, FalseAlarm, InspectCost, Runtime (`mean_elapsed_ms`), Brier score, ECE.
 - Computes paired differences and 1000-sample bootstrap 95% confidence intervals.
 - Generates `report.json`, `report.md`, `cases.csv`, and `events.jsonl`.
 

@@ -2303,3 +2303,17 @@ Section 7.4 says the frozen TEST seeds run once, and a retune needs a new unused
 - **Target Platform:** Windows 10/11, Python 3.11+
 - **Commit:** (recorded in git commit on branch `codex`)
 - **Status:** Release candidate prepared locally. No git tag push per project rules.
+
+## P5 / T24 fix / 2026-10-25
+
+Review of `a87d7f9` found that the demo slides, several documented figures, the API examples, and `scripts/launch_windows.cmd` did not match the code. This entry records the correction. Earlier measurements in this log stay as written, including the TEST v1 sentence that Full mean elapsed time is 1.75 s.
+
+`scripts/make_demo.py` generates CASE-001, diagnoses it, requests one probe, diagnoses again, replays the top candidate, and grades the result. TEST rows and gate lines are read from `data/results/test_report/report.json`. `scripts/capture_demo.py` calls that generator. Playwright is not installed, so the frames are rendered from the run rather than captured from Streamlit. The saved GIF has 13 frames at 1000×650. Stored delays add to 90.0 s: 0–10 s home, 10–25 s one frame per recipe step, 25–40 s comparison, 40–55 s diagnosis, 55–75 s counterfactual, 75–90 s reveal and the TEST table.
+
+CASE-001 from that run, seed 1. The ranking before the probe is not ambiguous. Rank 1 is MASK_SHIFT S03 `{"mask_shift": 6}`, loss 413.711, weight 100%. Rank 2 is mask_shift 5, loss 445.380, weight 0%. Rank 3 is mask_shift 4, loss 466.492, weight 0%. The diagnoser suggested no probe. The script then requested HEIGHT_PROBE at the recipe PATTERN opening, x=48. ObservationService returned value 55, cost 1, remaining 7. After that probe the top candidate is unchanged, loss 418.211, weight 100%. Ranks 2 and 3 have losses 449.880 and 470.992. Counterfactual fit loss is 414.640, nominal fit loss is 594.096, target error before repair is 0.011719 (144 cells), after repair is 0 (0 cells), delta_error is 0.011719, and root_cause_supported is True. `grade` reports top1_hit True and top3_hit True. The revealed truth is MASK_SHIFT S03 `{"mask_shift": 6}`.
+
+The benchmark slide lists Full, B1, and B0 from `by_method`. Gate lines use `gates` and `go_no_go`. The first B1 top-1 miss in the file is TEST-014, category UNDERDEPOSIT, predicted UNDERDEPOSIT, param_abs_error 1.0. Full top-1 misses in the file: 0.
+
+`python -m ruff check .` printed `All checks passed!`. `python -m pytest -q` printed `704 passed, 1 warning in 255.79s`. The warning is Pytest's cache directory access denial. The API examples in `docs/API_CONTRACTS.md`, run in document order through section 4, exited 0. Section 5 was not executed. `src/` was not changed.
+
+The `LICENSE` file is unchanged. It is still the all-rights-reserved placeholder. Selecting a license is an open decision for the project owner.

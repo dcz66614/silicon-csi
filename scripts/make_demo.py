@@ -1,12 +1,17 @@
-"""Generate the 90-second demo animated GIF and annotated screenshots.
+"""Generate the 90-second demo GIF and the annotated screenshots.
 
-Per engineering blueprint section 15.1 and 15.2:
-- 0-10s: Home page, local offline workbench, CASE-001 selection.
-- 10-25s: Fabrication timeline S00-S07 (INIT to CMP).
-- 25-40s: Target versus observation cross-section comparison.
-- 40-55s: Bayesian diagnosis candidates and active probe inspection.
-- 55-75s: Counterfactual replay of Top-1 candidate and virtual repair.
-- 75-90s: Ground truth reveal, TEST 100-case benchmark summary, Go/No-Go decision.
+Section 15.2 of the engineering blueprint:
+
+- 0-10s: Home, local offline workbench, CASE-001.
+- 10-25s: Fabrication timeline, S00 through S07.
+- 25-40s: Final structure beside the public observation. The fault stays hidden.
+- 40-55s: Diagnosis. One real probe is executed and its reading is shown.
+- 55-75s: Counterfactual replay of the top candidate.
+- 75-90s: Scorer reveal, then the frozen TEST report.
+
+Every ranking, probe reading, cost, credit balance, diagnosis, and revealed
+truth is taken from this run. TEST figures and gate lines are taken from
+``data/results/test_report/report.json``.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from silicon_csi.diagnostics.counterfactual import (
 )
 from silicon_csi.diagnostics.infer import PublicObservations, diagnose
 from silicon_csi.evaluation.benchmark import DEV_CATEGORIES, fault_for
+from silicon_csi.evaluation.scorer import grade
 from silicon_csi.reporting.plots import (
     MATERIAL_COLORS,
     WATERMARK,
@@ -39,8 +45,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ASSETS_DIR = PROJECT_ROOT / "assets"
 DEMO_IMAGES_DIR = ASSETS_DIR / "demo_images"
 GIF_PATH = ASSETS_DIR / "demo.gif"
+TEST_REPORT_PATH = PROJECT_ROOT / "data" / "results" / "test_report" / "report.json"
 
-# Palette and UI constants
+# Blueprint section 11.4 runtime target. It is not a measured result.
+RUNTIME_TARGET_S = 15.0
+
 UI_BG = (14, 17, 23)
 PANEL_BG = (22, 27, 34)
 CARD_BG = (30, 36, 46)
@@ -55,42 +64,56 @@ BORDER_COLOR = (48, 54, 61)
 WIDTH = 1000
 HEIGHT = 650
 
+# One cycle of the section 15.2 script, in milliseconds.
+HOME_MS = 10_000
+TIMELINE_MS = 15_000
+COMPARE_MS = 15_000
+DIAGNOSIS_MS = 15_000
+COUNTERFACTUAL_MS = 20_000
+REVEAL_MS = 15_000
 
-def _load_font(
-    size: int = 14, bold: bool = False
-) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    """Attempt to load a clean TTF font, falling back to default."""
-    candidates = [
-        "C:\\Windows\\Fonts\\segoeui.ttf" if not bold else "C:\\Windows\\Fonts\\segoeuib.ttf",
-        "C:\\Windows\\Fonts\\arial.ttf" if not bold else "C:\\Windows\\Fonts\\arialbd.ttf",
-        "C:\\Windows\\Fonts\\consola.ttf",
-    ]
-    for path in candidates:
-        if Path(path).is_file():
-            try:
-                return ImageFont.truetype(path, size)
-            except OSError:
-                continue
+
+def _load_font(size: int = 14, bold: bool = False) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    """Load a UI font, or the bitmap default when the file is missing."""
+    regular = "C:\\Windows\\Fonts\\segoeui.ttf"
+    strong = "C:\\Windows\\Fonts\\segoeuib.ttf"
+    path = strong if bold else regular
+    if Path(path).is_file():
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            pass
     return ImageFont.load_default()
+
+
+def _draw_lines(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    lines: list[str],
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    fill: tuple[int, int, int],
+    step: int = 18,
+) -> int:
+    for line in lines:
+        draw.text((x, y), line, font=font, fill=fill)
+        y += step
+    return y
 
 
 def _draw_base_frame(
     title: str, subtitle: str, active_tab: str
 ) -> tuple[Image.Image, ImageDraw.ImageDraw]:
-    """Create a standardized dark-themed application window frame."""
+    """Dark application frame shared by every slide."""
     canvas = Image.new("RGB", (WIDTH, HEIGHT), UI_BG)
     draw = ImageDraw.Draw(canvas)
-
-    # Sidebar (width 220)
     draw.rectangle([(0, 0), (220, HEIGHT)], fill=PANEL_BG, outline=BORDER_COLOR)
 
     font_brand = _load_font(18, bold=True)
     draw.text((18, 16), "SILICON CSI", font=font_brand, fill=TEXT_WHITE)
-
     font_sub = _load_font(11, bold=False)
     draw.text((18, 38), "Forensics Workbench", font=font_sub, fill=ACCENT_BLUE)
 
-    # Navigation items
     tabs = [
         ("Home", "01. Case Entry"),
         ("Timeline", "02. Timeline S00-S07"),
@@ -99,47 +122,35 @@ def _draw_base_frame(
         ("Counterfactual", "05. Replay & Repair"),
         ("Benchmarks", "06. Benchmark TEST"),
     ]
-
     font_tab = _load_font(12, bold=False)
     font_tab_b = _load_font(12, bold=True)
     y = 75
     for tab_name, tab_label in tabs:
         is_active = tab_name == active_tab
-        bg = CARD_BG if is_active else PANEL_BG
-        text_color = ACCENT_BLUE if is_active else TEXT_MUTED
         if is_active:
-            draw.rectangle([(10, y - 4), (210, y + 26)], fill=bg, outline=ACCENT_BLUE)
+            draw.rectangle([(10, y - 4), (210, y + 26)], fill=CARD_BG, outline=ACCENT_BLUE)
             draw.rectangle([(10, y - 4), (14, y + 26)], fill=ACCENT_BLUE)
         font_to_use = font_tab_b if is_active else font_tab
+        text_color = ACCENT_BLUE if is_active else TEXT_MUTED
         draw.text((22, y + 2), tab_label, font=font_to_use, fill=text_color)
         y += 36
 
-    # Sidebar footer badge
-    draw.rectangle(
-        [(12, HEIGHT - 70), (208, HEIGHT - 18)], fill=CARD_BG, outline=BORDER_COLOR
-    )
+    draw.rectangle([(12, HEIGHT - 70), (208, HEIGHT - 18)], fill=CARD_BG, outline=BORDER_COLOR)
     draw.text((20, HEIGHT - 64), "Engine: simulate() sole entry", font=font_sub, fill=TEXT_MUTED)
     draw.text((20, HEIGHT - 48), "Local CPU-only - No LLM", font=font_sub, fill=ACCENT_GREEN)
     draw.text((20, HEIGHT - 32), "Truth Firewall: ACTIVE", font=font_sub, fill=ACCENT_BLUE)
 
-    # Main content panel header
-    font_header = _load_font(18, bold=True)
-    font_meta = _load_font(12, bold=False)
-    draw.text((240, 16), title, font=font_header, fill=TEXT_WHITE)
-    draw.text((240, 42), subtitle, font=font_meta, fill=TEXT_MUTED)
+    draw.text((240, 16), title, font=_load_font(18, bold=True), fill=TEXT_WHITE)
+    draw.text((240, 42), subtitle, font=_load_font(12), fill=TEXT_MUTED)
     draw.line([(240, 68), (WIDTH - 20, 68)], fill=BORDER_COLOR, width=1)
-
-    # Bottom watermark bar
     draw.rectangle([(220, HEIGHT - 26), (WIDTH, HEIGHT)], fill=PANEL_BG)
     draw.text((230, HEIGHT - 20), "OFFLINE VERIFIED", font=font_sub, fill=TEXT_MUTED)
     draw.text((WIDTH - 380, HEIGHT - 20), WATERMARK, font=font_sub, fill=WATERMARK_COLOUR)
-
     return canvas, draw
 
 
 def _draw_material_legend(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    """Draw a compact horizontal color legend for material codes."""
-    font = _load_font(11, bold=False)
+    font = _load_font(11)
     for code, name in enumerate(MATERIAL_NAMES):
         color = MATERIAL_COLORS[code]
         draw.rectangle([(x, y + 2), (x + 12, y + 14)], fill=color, outline=(255, 255, 255))
@@ -148,633 +159,604 @@ def _draw_material_legend(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
 
 
 def _render_scaled_grid(grid: np.ndarray, scale: int = 3) -> Image.Image:
-    """Render a 2D grid using locked material palette and nearest-neighbour scaling."""
     rgb = grid_to_rgb(grid)
     img = Image.fromarray(rgb, mode="RGB")
     new_size = (grid.shape[1] * scale, grid.shape[0] * scale)
     return img.resize(new_size, resample=Image.Resampling.NEAREST)
 
 
-def build_slide_1_home(case_info: dict[str, Any]) -> Image.Image:
-    """Slide 1: Home page, case entry, local environment verification."""
+def _short_step(step: Any) -> str:
+    """One caption built from the recipe step, not from a written-in thickness."""
+    data = step.model_dump()
+    head = f"{data['id']}: {data['type']}"
+    if "material" in data and "thickness" in data:
+        return f"{head} {data['material']} {data['thickness']}"
+    if "thickness" in data:
+        return f"{head} {data['thickness']}"
+    if data.get("open_intervals"):
+        start, end = data["open_intervals"][0]
+        return f"{head} {start}-{end}"
+    if "depth" in data:
+        return f"{head} depth {data['depth']}"
+    if "stop_z" in data:
+        return f"{head} stop_z {data['stop_z']}"
+    if "substrate_z" in data:
+        return f"{head} z {data['substrate_z']}"
+    return head
+
+
+def _nominal_opening_x(recipe: Any) -> int:
+    """Left edge of the recipe's first PATTERN opening."""
+    for step in recipe.steps:
+        intervals = getattr(step, "open_intervals", None)
+        if intervals:
+            return int(intervals[0][0])
+    raise ValueError("recipe has no PATTERN opening")
+
+
+def _format_weight(value: float) -> str:
+    return f"{float(value):.1%}"
+
+
+def _format_loss(value: float) -> str:
+    return f"{float(value):.3f}"
+
+
+def _format_error(value: float) -> str:
+    number = float(value)
+    if number == 0.0:
+        return "0"
+    return f"{number:.6f}"
+
+
+def _describe_candidate(candidate: Any) -> str:
+    step = "none" if candidate.step_id is None else candidate.step_id
+    parameters = json.dumps(dict(candidate.parameters), sort_keys=True)
+    return f"{candidate.fault_type} {step} {parameters}"
+
+
+def _describe_truth(truth: Any) -> str:
+    if truth is None:
+        return "H0 none {}"
+    parameters = json.dumps(dict(truth.parameters), sort_keys=True)
+    return f"{truth.fault_type} {truth.step_id} {parameters}"
+
+
+def _shown_probe_value(value: Any) -> str:
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, tuple):
+        return f"{len(value)} rows"
+    return str(value)
+
+
+def _runtime_text(milliseconds: float) -> str:
+    if milliseconds < 1000.0:
+        return f"{milliseconds:.3f} ms"
+    return f"{milliseconds / 1000.0:.3f} s"
+
+
+def _accuracy_text(block: dict[str, Any]) -> str:
+    return (
+        f"{block['rate']:.2f} ({block['hits']}/{block['n']}) "
+        f"[{block['low']:.2f}, {block['high']:.2f}]"
+    )
+
+
+def _paired_text(report: dict[str, Any], method: str) -> str:
+    if method == "Full":
+        return "reference"
+    block = report["paired"][f"Full_minus_{method}"]["Top1"]
+    return f"{block['mean']:+.2f} [{block['low']:.2f}, {block['high']:.2f}]"
+
+
+def _method_order(report: dict[str, Any]) -> list[str]:
+    """Full, B1, and B0 when the report has them. The H0 null is not a row."""
+    present = report["by_method"]
+    return [name for name in ("Full", "B1", "B0") if name in present]
+
+
+def _gate_lines(report: dict[str, Any]) -> list[str]:
+    """Gate text from report.json. The 15 s figure is the section 11.4 target."""
+    full = report["by_method"]["Full"]
+    baseline = report["by_method"]["B0"]
+    gates = report["gates"]
+    mean_ms = float(full["Runtime"]["mean_elapsed_ms"])
+    mean_s = mean_ms / 1000.0
+    runtime_ok = mean_s < RUNTIME_TARGET_S
+    return [
+        (
+            f"top1_at_least_0.65: {gates['top1_at_least_0.65']} "
+            f"(Full Top1 {_accuracy_text(full['Top1'])})"
+        ),
+        (
+            f"top3_at_least_0.80: {gates['top3_at_least_0.80']} "
+            f"(Full Top3 {_accuracy_text(full['Top3'])})"
+        ),
+        (
+            f"top1_above_random_baseline: {gates['top1_above_random_baseline']} "
+            f"(Full {full['Top1']['rate']:.3f} vs B0 {baseline['Top1']['rate']:.3f})"
+        ),
+        (
+            f"mean runtime {mean_s:.3f} s vs section 11.4 target {RUNTIME_TARGET_S:.0f} s: "
+            f"{'inside' if runtime_ok else 'outside'}"
+        ),
+        f"go_no_go: {report['go_no_go']}",
+    ]
+
+
+def _failure_lines(report: dict[str, Any]) -> list[str]:
+    full_misses = report.get("full_top1_misses") or []
+    lines = [f"Full top-1 misses listed in the report: {len(full_misses)}"]
+    for case in report["cases"]:
+        row = case["methods"]["B1"]
+        if row["top1_hit"]:
+            continue
+        lines.append(
+            f"B1 miss {case['case_id']} category {case['category']} "
+            f"predicted {row['top1_fault_type']} "
+            f"param_abs_error {row['param_abs_error']}"
+        )
+        return lines
+    lines.append("B1 top-1 misses in the report: 0")
+    return lines
+
+
+def _load_test_report() -> dict[str, Any]:
+    if not TEST_REPORT_PATH.is_file():
+        raise FileNotFoundError(f"missing TEST report: {TEST_REPORT_PATH}")
+    report = json.loads(TEST_REPORT_PATH.read_text(encoding="utf-8"))
+    if "by_method" not in report or "gates" not in report:
+        raise ValueError("TEST report is missing by_method or gates")
+    return report
+
+
+def run_case_001(recipe: Any) -> dict[str, Any]:
+    """Generate CASE-001, diagnose it, probe once, replay, and score it."""
+    seed = 1
+    category = DEV_CATEGORIES[seed % len(DEV_CATEGORIES)]
+    fault = fault_for(seed, category, recipe)
+    generated = generate_case(recipe, "CASE-001", seed, fault)
+    public = generated.bundle.public_case
+    service = generated.observations
+    nominal = simulate(recipe)
+
+    before_obs = PublicObservations(image=service.image, records=service.observations)
+    before = diagnose(public, before_obs, recipe=recipe)
+
+    suggestion = before.suggested_next_check
+    if suggestion is not None:
+        record = service.request_probe(suggestion.probe, suggestion.x, suggestion.z)
+        automatic = True
+    else:
+        record = service.request_probe("HEIGHT_PROBE", _nominal_opening_x(recipe))
+        automatic = False
+
+    after_obs = PublicObservations(image=service.image, records=service.observations)
+    after = diagnose(public, after_obs, recipe=recipe)
+    top = after.top_candidates[0]
+    hypothesis = hypothesis_from_mapping(
+        {
+            "fault_type": top.fault_type,
+            "step_id": top.step_id,
+            "parameters": dict(top.parameters),
+        }
+    )
+    counterfactual = replay_counterfactual(
+        public, hypothesis, observations=after_obs, recipe=recipe
+    )
+    graded = grade(after, generated.bundle.private_truth)
+    truth = generated.bundle.private_truth.true_hypothesis
+    return {
+        "nominal": nominal,
+        "public": public,
+        "image": service.image,
+        "before": before,
+        "after": after,
+        "probe": {
+            "probe": record.probe,
+            "x": record.x,
+            "z": record.z,
+            "value": _shown_probe_value(record.value),
+            "cost": record.cost,
+            "remaining": service.remaining_budget,
+            "automatic": automatic,
+            "ambiguous_before": before.ambiguous,
+        },
+        "counterfactual": counterfactual,
+        "grade": graded,
+        "submitted_text": _describe_candidate(top),
+        "truth_text": _describe_truth(truth),
+    }
+
+
+def build_slide_home(run: dict[str, Any]) -> Image.Image:
+    public = run["public"]
     canvas, draw = _draw_base_frame(
         "Home / Case Selection",
-        "Inspect nominal recipes and initiate forensic investigations on synthetic cases.",
+        "Local offline workbench. CASE-001 is the case this demo runs.",
         "Home",
     )
-
-    # Info banner
-    draw.rectangle([(240, 80), (WIDTH - 20, 135)], fill=CARD_BG, outline=BORDER_COLOR)
     font_bold = _load_font(13, bold=True)
-    font_body = _load_font(12, bold=False)
+    font_body = _load_font(12)
+    draw.rectangle([(240, 80), (WIDTH - 20, 150)], fill=CARD_BG, outline=BORDER_COLOR)
+    draw.text((255, 90), "Virtual semiconductor failure forensics", font=font_bold, fill=TEXT_WHITE)
     draw.text(
-        (255, 88),
-        "Virtual Semiconductor Failure Forensics Laboratory",
-        font=font_bold,
-        fill=TEXT_WHITE,
-    )
-    banner_desc = (
-        "Pure local simulation. No cloud API, no GPU requirements, no external inference. "
-        "Truth firewall isolates private ground truth."
-    )
-    draw.text((255, 110), banner_desc, font=font_body, fill=TEXT_MUTED)
-
-    # Active Case Card
-    draw.rectangle([(240, 150), (WIDTH - 20, 260)], fill=CARD_BG, outline=ACCENT_BLUE)
-    draw.text((255, 160), "Selected Public Case:", font=font_bold, fill=ACCENT_BLUE)
-    draw.text(
-        (410, 158),
-        case_info["case_id"],
-        font=_load_font(16, bold=True),
-        fill=TEXT_WHITE,
-    )
-
-    meta_lines = [
-        f"Recipe: {case_info['recipe_id']} (Basic 8-step contact via process)",
-        f"Grid Resolution: {case_info['width']} x {case_info['height']} cells (x-z cross section)",
-        "Allowed Probes: WINDOW_SCAN, HEIGHT_PROBE, MATERIAL_PROBE",
-        f"Inspection Budget: {case_info['budget']} credit units",
-        "Public Observations: Downsampled noisy cross-section image + surface height scan",
-    ]
-    y = 188
-    for line in meta_lines:
-        draw.text((255, y), line, font=font_body, fill=TEXT_WHITE)
-        y += 18
-
-    # Recent Cases Table
-    draw.text(
-        (240, 280),
-        "Recent Case Index (Public metadata only):",
-        font=font_bold,
-        fill=TEXT_WHITE,
-    )
-    table_y = 305
-    draw.rectangle([(240, table_y), (WIDTH - 20, table_y + 24)], fill=PANEL_BG)
-    draw.text((250, table_y + 4), "CASE ID", font=font_bold, fill=TEXT_MUTED)
-    draw.text((360, table_y + 4), "RECIPE", font=font_bold, fill=TEXT_MUTED)
-    draw.text((500, table_y + 4), "GRID", font=font_bold, fill=TEXT_MUTED)
-    draw.text((620, table_y + 4), "BUDGET", font=font_bold, fill=TEXT_MUTED)
-    draw.text((740, table_y + 4), "STATUS", font=font_bold, fill=TEXT_MUTED)
-
-    sample_rows = [
-        ("CASE-001", "via_basic_v1", "128x96", "8.0", "Ready for investigation"),
-        ("DEV-000", "via_basic_v1", "128x96", "8.0", "Baseline clean case"),
-        ("DEV-002", "via_basic_v1", "128x96", "8.0", "Investigation completed"),
-        ("DEV-003", "via_basic_v1", "128x96", "8.0", "Pending review"),
-    ]
-    for row_id, (cid, rec, grid, bud, st_text) in enumerate(sample_rows):
-        ry = table_y + 28 + row_id * 26
-        row_bg = CARD_BG if row_id % 2 == 0 else PANEL_BG
-        draw.rectangle([(240, ry), (WIDTH - 20, ry + 24)], fill=row_bg)
-        color = ACCENT_BLUE if cid == case_info["case_id"] else TEXT_WHITE
-        draw.text((250, ry + 4), cid, font=font_body, fill=color)
-        draw.text((360, ry + 4), rec, font=font_body, fill=TEXT_MUTED)
-        draw.text((500, ry + 4), grid, font=font_body, fill=TEXT_MUTED)
-        draw.text((620, ry + 4), bud, font=font_body, fill=TEXT_MUTED)
-        st_color = ACCENT_GREEN if "Ready" in st_text else TEXT_MUTED
-        draw.text((740, ry + 4), st_text, font=font_body, fill=st_color)
-
-    # Action callouts
-    draw.rectangle(
-        [(240, HEIGHT - 100), (WIDTH - 20, HEIGHT - 40)],
-        fill=PANEL_BG,
-        outline=BORDER_COLOR,
-    )
-    draw.text(
-        (255, HEIGHT - 88),
-        "[ Action ] Click 'Start Standard Case' to open CASE-001 in Forensic Workbench ->",
-        font=font_bold,
-        fill=ACCENT_BLUE,
-    )
-    draw.text(
-        (255, HEIGHT - 66),
-        "Notice: Case labels and private truth remain strictly encapsulated in data/private/.",
+        (255, 114),
+        "Pure local simulation. No fabrication hardware. No large-model inference.",
         font=font_body,
         fill=TEXT_MUTED,
     )
-
+    draw.rectangle([(240, 166), (WIDTH - 20, 330)], fill=CARD_BG, outline=ACCENT_BLUE)
+    lines = [
+        f"Selected case: {public.case_id}",
+        f"Recipe: {public.recipe_id}",
+        f"Grid: {public.simulation.width} x {public.simulation.height}",
+        f"Inspection budget: {public.inspection_budget}",
+        f"Allowed probes: {', '.join(public.allowed_probes)}",
+        f"Public image: {run['image'].shape[0]} x {run['image'].shape[1]}",
+    ]
+    _draw_lines(draw, 255, 180, lines, font_body, TEXT_WHITE, step=22)
     return canvas
 
 
-def build_slide_2_timeline(result: Any) -> Image.Image:
-    """Slide 2: Nominal fabrication timeline S00-S07 contact sheet and details."""
+def build_slide_timeline(run: dict[str, Any], recipe: Any) -> Image.Image:
+    result = run["nominal"]
     canvas, draw = _draw_base_frame(
-        "Fabrication Timeline: via_basic_v1",
-        "Step-by-step nominal process evolution (S00 INIT through S07 CMP).",
+        "Fabrication Timeline",
+        "Nominal recipe snapshots from simulate().",
         "Timeline",
     )
-
-    font_bold = _load_font(12, bold=True)
-    font_body = _load_font(11, bold=False)
-
+    font_bold = _load_font(11, bold=True)
+    snapshots = result.snapshots[1:]
+    if len(snapshots) != len(recipe.steps):
+        raise ValueError("snapshot count does not match the recipe steps")
     col_w = 175
-    row_h = 135
-    start_x = 240
-    start_y = 80
-
-    step_titles = [
-        "S00: INIT (Si Substrate)",
-        "S01: DEPOSIT OXIDE (16c)",
-        "S02: COAT RESIST (16c)",
-        "S03: PATTERN (x:48-80)",
-        "S04: ETCH OXIDE (16c)",
-        "S05: STRIP RESIST",
-        "S06: DEPOSIT METAL (20c)",
-        "S07: CMP (stop_z:48)",
-    ]
-
-    step_snapshots = result.snapshots[1:]
-    for idx, snapshot in enumerate(step_snapshots):
-        c = idx % 4
-        r = idx // 4
-        px = start_x + c * (col_w + 12)
-        py = start_y + r * (row_h + 12)
-
+    row_h = 150
+    for idx, (step, snapshot) in enumerate(zip(recipe.steps, snapshots, strict=True)):
+        column = idx % 4
+        row = idx // 4
+        px = 240 + column * (col_w + 12)
+        py = 80 + row * (row_h + 10)
         draw.rectangle([(px, py), (px + col_w, py + row_h)], fill=CARD_BG, outline=BORDER_COLOR)
-        draw.text((px + 6, py + 4), step_titles[idx], font=font_bold, fill=ACCENT_BLUE)
-
-        scaled = _render_scaled_grid(snapshot.grid, scale=1)
-        mini = scaled.resize((col_w - 12, row_h - 34), resample=Image.Resampling.NEAREST)
-        canvas.paste(mini, (px + 6, py + 26))
-
-    bottom_y = start_y + 2 * (row_h + 12) + 10
-    draw.rectangle(
-        [(240, bottom_y), (WIDTH - 20, HEIGHT - 40)],
-        fill=PANEL_BG,
-        outline=BORDER_COLOR,
+        draw.text((px + 6, py + 4), _short_step(step), font=font_bold, fill=ACCENT_BLUE)
+        mini = _render_scaled_grid(snapshot.grid, scale=1).resize((col_w - 12, row_h - 28))
+        canvas.paste(mini, (px + 6, py + 22))
+    simulation = recipe.simulation
+    footer = (
+        f"Grid {simulation.width}x{simulation.height}, "
+        f"substrate_start_z {simulation.substrate_start_z}."
     )
-    draw.text(
-        (255, bottom_y + 10),
-        "Nominal Recipe Specifications:",
-        font=font_bold,
-        fill=TEXT_WHITE,
-    )
-    desc = (
-        "Via contact architecture: 128x96 grid. Substrate start z=64. Nominal via window width=32 "
-        "cells (x:48 to 80).\n"
-        "Oxide dielectric isolation layer: 16 cells. Planarization stop plane: z=48. All "
-        "operations deterministic.\n"
-        "Digest immutability: Each snapshot stores a SHA-256 state digest preventing unobserved "
-        "mutation."
-    )
-    draw.multiline_text((255, bottom_y + 30), desc, font=font_body, fill=TEXT_MUTED, spacing=4)
-
-    _draw_material_legend(draw, 255, bottom_y + 90)
+    draw.text((240, HEIGHT - 48), footer, font=_load_font(11), fill=TEXT_MUTED)
     return canvas
 
 
-def build_slide_3_compare(nominal_grid: np.ndarray, obs_grid: np.ndarray) -> Image.Image:
-    """Slide 3: Side-by-side comparison of nominal target vs observed anomaly."""
+def build_timeline_step(run: dict[str, Any], recipe: Any, index: int) -> Image.Image:
+    """One playback frame for a single nominal step."""
+    result = run["nominal"]
+    step = recipe.steps[index]
+    snapshot = result.snapshots[index + 1]
     canvas, draw = _draw_base_frame(
-        "Target vs Public Observation (CASE-001)",
-        "Compare nominal golden geometry with downsampled noisy public observation.",
+        f"Fabrication Timeline  {index + 1}/{len(recipe.steps)}",
+        _short_step(step),
+        "Timeline",
+    )
+    image = _render_scaled_grid(snapshot.grid, scale=4)
+    image = image.resize((520, 390))
+    canvas.paste(image, (250, 90))
+    _draw_material_legend(draw, 250, HEIGHT - 70)
+    return canvas
+
+
+def build_slide_compare(run: dict[str, Any]) -> Image.Image:
+    nominal = run["nominal"].final_grid
+    observed = run["image"]
+    profile = run["public"].observation_profile
+    canvas, draw = _draw_base_frame(
+        "Target vs Public Observation",
+        "The hidden fault is not shown on this page.",
         "Compare",
     )
-
     font_bold = _load_font(13, bold=True)
-    font_body = _load_font(11, bold=False)
-
+    font_body = _load_font(11)
     panel_w = 345
-    panel_h = 290
-
-    # Left: Nominal Target
+    panel_h = 300
     draw.rectangle([(240, 80), (240 + panel_w, 80 + panel_h)], fill=CARD_BG, outline=BORDER_COLOR)
-    draw.text((255, 90), "Target (Nominal Recipe Golden)", font=font_bold, fill=ACCENT_GREEN)
+    draw.text((255, 90), "Nominal final grid", font=font_bold, fill=ACCENT_GREEN)
     draw.text(
         (255, 110),
-        "S07 CMP complete, symmetric 32-cell centered via",
+        f"shape {nominal.shape[0]} x {nominal.shape[1]}",
         font=font_body,
         fill=TEXT_MUTED,
     )
+    target = _render_scaled_grid(nominal, scale=2).resize((panel_w - 20, panel_h - 60))
+    canvas.paste(target, (250, 130))
 
-    target_img = _render_scaled_grid(nominal_grid, scale=2).resize((panel_w - 20, panel_h - 60))
-    canvas.paste(target_img, (250, 130))
-
-    # Right: Observed Anomaly
     draw.rectangle([(615, 80), (615 + panel_w, 80 + panel_h)], fill=CARD_BG, outline=ACCENT_RED)
-    draw.text((630, 90), "Public Observation (Case Defect)", font=font_bold, fill=ACCENT_RED)
+    draw.text((630, 90), "Public observation", font=font_bold, fill=ACCENT_RED)
     draw.text(
         (630, 110),
-        "Noisy sensor cross-section (Label flip p=0.02)",
+        f"shape {observed.shape[0]} x {observed.shape[1]}",
         font=font_body,
         fill=TEXT_MUTED,
     )
+    obs = _render_scaled_grid(observed, scale=2).resize((panel_w - 20, panel_h - 60))
+    canvas.paste(obs, (625, 130))
 
-    obs_img = _render_scaled_grid(obs_grid, scale=2).resize((panel_w - 20, panel_h - 60))
-    canvas.paste(obs_img, (625, 130))
-
-    # Comparison summary box
-    summary_y = 390
-    draw.rectangle(
-        [(240, summary_y), (WIDTH - 20, HEIGHT - 40)],
-        fill=PANEL_BG,
-        outline=BORDER_COLOR,
-    )
-    draw.text(
-        (255, summary_y + 12),
-        "Preliminary Defect Findings:",
-        font=font_bold,
-        fill=TEXT_WHITE,
-    )
-
-    findings = (
-        "- Asymmetry detected: The metallic via structure is visibly displaced laterally relative "
-        "to nominal opening.\n"
-        "- Surface height inspection at x=48 shows premature metal rise, while x=80 shows delayed "
-        "boundary.\n"
-        "- Ambiguity: Could be caused by Photolithography MASK_SHIFT, anisotropic OVERETCH, or "
-        "UNDERDEPOSIT.\n"
-        "- Forensic next step: Execute Bayesian hypothesis ranking and spend inspection budget on "
-        "targeted active probes."
-    )
-    draw.multiline_text((255, summary_y + 34), findings, font=font_body, fill=TEXT_MUTED, spacing=4)
-
-    _draw_material_legend(draw, 255, summary_y + 130)
+    lines = [
+        f"label_flip_probability {profile.label_flip_probability}",
+        f"height_sigma {profile.height_sigma}",
+        "Fault type, step, and parameters stay hidden until submit.",
+    ]
+    _draw_lines(draw, 255, 400, lines, font_body, TEXT_WHITE, step=20)
+    _draw_material_legend(draw, 255, HEIGHT - 70)
     return canvas
 
 
-def build_slide_4_diagnosis(candidates: list[Any]) -> Image.Image:
-    """Slide 4: Automated hypothesis ranking, likelihoods, and active probe."""
+def build_slide_diagnosis(run: dict[str, Any]) -> Image.Image:
+    before = run["before"]
+    after = run["after"]
+    probe = run["probe"]
     canvas, draw = _draw_base_frame(
-        "Investigation: Diagnosis & Active Probing",
-        "Bayesian likelihood evaluation over candidate hypotheses with active physical probing.",
+        "Investigation: Diagnosis and Probe",
+        "Ranking from diagnose(). The probe reading is from ObservationService.",
         "Investigation",
     )
-
-    font_bold = _load_font(13, bold=True)
-    font_body = _load_font(11, bold=False)
-
-    # Top: Candidate Ranking Table
-    draw.text((240, 80), "Ranked Hypotheses (Top-3 Candidates):", font=font_bold, fill=TEXT_WHITE)
-
-    table_y = 105
-    draw.rectangle([(240, table_y), (WIDTH - 20, table_y + 24)], fill=PANEL_BG)
-    draw.text((250, table_y + 4), "RANK", font=font_bold, fill=TEXT_MUTED)
-    draw.text((310, table_y + 4), "FAULT TYPE", font=font_bold, fill=TEXT_MUTED)
-    draw.text((450, table_y + 4), "STEP", font=font_bold, fill=TEXT_MUTED)
-    draw.text((530, table_y + 4), "PARAMETERS", font=font_bold, fill=TEXT_MUTED)
-    draw.text((680, table_y + 4), "LOSS", font=font_bold, fill=TEXT_MUTED)
-    draw.text((760, table_y + 4), "WEIGHT", font=font_bold, fill=TEXT_MUTED)
-    draw.text((850, table_y + 4), "STATUS", font=font_bold, fill=TEXT_MUTED)
-
-    for i, cand in enumerate(candidates[:3]):
-        ry = table_y + 28 + i * 32
-        row_bg = CARD_BG if i == 0 else PANEL_BG
-        outline_c = ACCENT_BLUE if i == 0 else None
-        draw.rectangle([(240, ry), (WIDTH - 20, ry + 28)], fill=row_bg, outline=outline_c)
-        color = ACCENT_BLUE if i == 0 else TEXT_WHITE
-        draw.text((250, ry + 6), f"#{i+1}", font=font_bold, fill=color)
-        draw.text((310, ry + 6), cand.fault_type, font=font_bold, fill=color)
-        draw.text((450, ry + 6), str(cand.step_id or "N/A"), font=font_body, fill=TEXT_WHITE)
-        params_str = ", ".join(f"{k}:{v}" for k, v in cand.parameters.items())
-        draw.text((530, ry + 6), params_str, font=font_body, fill=TEXT_MUTED)
-        draw.text((680, ry + 6), f"{cand.loss:.3f}", font=font_body, fill=TEXT_WHITE)
-        w_color = ACCENT_GREEN if i == 0 else TEXT_MUTED
+    font_bold = _load_font(12, bold=True)
+    font_body = _load_font(11)
+    draw.text((240, 78), "Ranked candidates before the probe:", font=font_bold, fill=TEXT_WHITE)
+    headers = [(250, "RANK"), (310, "CANDIDATE"), (620, "LOSS"), (720, "WEIGHT")]
+    table_y = 100
+    draw.rectangle([(240, table_y), (WIDTH - 20, table_y + 22)], fill=PANEL_BG)
+    for x, label in headers:
+        draw.text((x, table_y + 4), label, font=font_bold, fill=TEXT_MUTED)
+    for index, candidate in enumerate(before.top_candidates[:3]):
+        row_y = table_y + 26 + index * 28
+        fill = CARD_BG if index == 0 else PANEL_BG
+        outline = ACCENT_BLUE if index == 0 else None
+        draw.rectangle([(240, row_y), (WIDTH - 20, row_y + 26)], fill=fill, outline=outline)
+        color = ACCENT_BLUE if index == 0 else TEXT_WHITE
+        draw.text((250, row_y + 5), f"#{candidate.rank}", font=font_bold, fill=color)
+        draw.text((310, row_y + 5), _describe_candidate(candidate), font=font_body, fill=color)
+        draw.text((620, row_y + 5), _format_loss(candidate.loss), font=font_body, fill=TEXT_WHITE)
         draw.text(
-            (760, ry + 6),
-            f"{cand.relative_weight:.1%}",
+            (720, row_y + 5),
+            _format_weight(candidate.relative_weight),
             font=font_bold,
-            fill=w_color,
-        )
-        status = "TOP CANDIDATE" if i == 0 else "Alternate"
-        draw.text(
-            (850, ry + 6),
-            status,
-            font=font_body,
-            fill=ACCENT_GREEN if i == 0 else TEXT_MUTED,
+            fill=ACCENT_GREEN if index == 0 else TEXT_MUTED,
         )
 
-    # Active Probe & Inspection Box
-    probe_y = 235
-    draw.rectangle([(240, probe_y), (WIDTH - 20, 420)], fill=CARD_BG, outline=BORDER_COLOR)
-    draw.text(
-        (255, probe_y + 12),
-        "Active Inspection Service (Budget: 8.0 units):",
-        font=font_bold,
-        fill=TEXT_WHITE,
-    )
-
-    probe_lines = [
-        "Probe Executed: HEIGHT_PROBE at x=48 (Edge of via nominal opening)",
-        "Cost Incurred: 2.0 units | Remaining Inspection Budget: 6.0 units",
-        "Observed Height z: 48.0 (Nominal expected z: 48.0, but oxide boundary shifted)",
-        "Information Gain: High - Rules out OVERETCH and isolates lateral alignment shift.",
-        "Ambiguity Resolution: Top-1 weight increased from 74.2% to 98.6% post-probe update.",
+    if probe["automatic"]:
+        choice_lines = ["Diagnoser suggested this probe."]
+    else:
+        choice_lines = [
+            "Ranking is not ambiguous. Diagnoser suggested no probe.",
+            "Measured a height at the recipe PATTERN opening.",
+        ]
+    lines = [
+        f"ambiguous before probe: {probe['ambiguous_before']}",
+        *choice_lines,
+        (
+            f"{probe['probe']} x={probe['x']} z={probe['z']} "
+            f"value={probe['value']} cost={probe['cost']} remaining={probe['remaining']}"
+        ),
+        (
+            f"Top weight before {_format_weight(before.top_candidates[0].relative_weight)} "
+            f"after {_format_weight(after.top_candidates[0].relative_weight)}"
+        ),
+        (
+            f"Top loss after probe {_format_loss(after.top_candidates[0].loss)} "
+            f"ambiguous {after.ambiguous}"
+        ),
+        "Relative weight is an uncalibrated model weight.",
     ]
-    py = probe_y + 36
-    for pline in probe_lines:
-        line_color = ACCENT_AMBER if "Cost" in pline else TEXT_MUTED
-        draw.text((255, py), pline, font=font_body, fill=line_color)
-        py += 22
-
-    # Call to action
-    draw.rectangle([(240, 440), (WIDTH - 20, HEIGHT - 40)], fill=PANEL_BG, outline=BORDER_COLOR)
-    draw.text(
-        (255, 455),
-        "Next Step: Counterfactual Physical Replay",
-        font=font_bold,
-        fill=ACCENT_BLUE,
-    )
-    replay_note = (
-        "We verify Top-1 hypothesis (MASK_SHIFT on S03, shift=6) by replaying the process under "
-        "simulate()\nand verifying whether intervening to revert the fault restores nominal "
-        "contact via geometry."
-    )
-    draw.text((255, 480), replay_note, font=font_body, fill=TEXT_WHITE)
-
+    _draw_lines(draw, 255, 230, lines, font_body, TEXT_WHITE, step=20)
     return canvas
 
 
-def build_slide_5_counterfactual(cf_report: Any, obs_image: np.ndarray) -> Image.Image:
-    """Slide 5: Counterfactual replay of Top-1 candidate and virtual repair."""
+def build_slide_counterfactual(run: dict[str, Any]) -> Image.Image:
+    report = run["counterfactual"]
+    observed = run["image"]
     canvas, draw = _draw_base_frame(
-        "Counterfactual Replay & Virtual Repair",
-        "Verify causality: Replay fault candidate and evaluate virtual process correction.",
+        "Counterfactual Replay",
+        "Top candidate after the probe, replayed by simulate().",
         "Counterfactual",
     )
-
-    font_bold = _load_font(12, bold=True)
-
-    pw = 165
-    ph = 230
-    py = 85
-
+    font_bold = _load_font(11, bold=True)
     panels = [
-        ("1. Observed Anomaly", obs_image, ACCENT_RED),
-        ("2. Replayed Fault World", cf_report.candidate_fault_world.final_grid, ACCENT_AMBER),
-        ("3. Repaired World", cf_report.candidate_repaired_world.final_grid, ACCENT_GREEN),
-        ("4. Nominal Target", cf_report.design_target.final_grid, ACCENT_BLUE),
+        ("Observed", observed, ACCENT_RED),
+        ("Fault world", report.candidate_fault_world.final_grid, ACCENT_AMBER),
+        ("Repaired world", report.candidate_repaired_world.final_grid, ACCENT_GREEN),
+        ("Nominal target", report.design_target.final_grid, ACCENT_BLUE),
     ]
+    panel_w = 175
+    panel_h = 250
+    for index, (name, grid, color) in enumerate(panels):
+        px = 240 + index * (panel_w + 12)
+        draw.rectangle([(px, 80), (px + panel_w, 80 + panel_h)], fill=CARD_BG, outline=BORDER_COLOR)
+        draw.text((px + 6, 86), name, font=font_bold, fill=color)
+        image = _render_scaled_grid(grid, scale=1).resize((panel_w - 12, panel_h - 36))
+        canvas.paste(image, (px + 6, 106))
 
-    for idx, (pname, pgrid, pcolor) in enumerate(panels):
-        px = 240 + idx * (pw + 16)
-        draw.rectangle([(px, py), (px + pw, py + ph)], fill=CARD_BG, outline=BORDER_COLOR)
-        draw.text((px + 6, py + 8), pname, font=font_bold, fill=pcolor)
-
-        pimg = _render_scaled_grid(pgrid, scale=1).resize((pw - 12, ph - 45))
-        canvas.paste(pimg, (px + 6, py + 34))
-
-    # Metrics & Verification Callout
-    card_y = py + ph + 15
-    draw.rectangle([(240, card_y), (WIDTH - 20, HEIGHT - 40)], fill=PANEL_BG, outline=ACCENT_GREEN)
-    draw.text(
-        (255, card_y + 12),
-        "Counterfactual Invariant Verification:",
-        font=_load_font(14, bold=True),
-        fill=ACCENT_GREEN,
-    )
-
-    loss_str = f"{cf_report.hypothesis_fit_loss:.4f}"
-    before_str = (
-        f"{cf_report.repair_target_error_before:.4f} ({cf_report.defect_cells_before} cells)"
-    )
-    after_str = (
-        f"{cf_report.repair_target_error_after:.4f} ({cf_report.defect_cells_after} cells, "
-        f"delta: {cf_report.delta_error:.4f})"
-    )
-    metrics = [
-        "Hypothesis Under Test: MASK_SHIFT on S03 (parameters: mask_shift=6)",
-        f"Hypothesis Fit Loss: {loss_str} (Minimal observation discrepancy)",
-        f"Target Residual Before Repair: {before_str}",
-        f"Target Residual After Repair: {after_str}",
-        f"Root Cause Supported: {cf_report.root_cause_supported} (Intervention restores geometry)",
-        "Verdict: Hypothesized root-cause is causally verified under identical seed replay.",
+    top = run["after"].top_candidates[0]
+    lines = [
+        f"Hypothesis: {_describe_candidate(top)}",
+        f"Fit loss {_format_loss(report.hypothesis_fit_loss)}",
+        f"Nominal fit loss {_format_loss(report.nominal_fit_loss)}",
+        (
+            f"Target error before {_format_error(report.repair_target_error_before)} "
+            f"({report.defect_cells_before} cells)"
+        ),
+        (
+            f"Target error after {_format_error(report.repair_target_error_after)} "
+            f"({report.defect_cells_after} cells)"
+        ),
+        f"delta_error {_format_error(report.delta_error)}",
+        f"root_cause_supported {report.root_cause_supported}",
     ]
-    my = card_y + 36
-    for m in metrics:
-        draw.text((255, my), m, font=_load_font(11, bold=False), fill=TEXT_WHITE)
-        my += 18
-
-    _draw_material_legend(draw, 255, card_y + 148)
+    _draw_lines(draw, 255, 345, lines, _load_font(11), TEXT_WHITE, step=18)
     return canvas
 
 
-def build_slide_6_benchmark(test_summary: dict[str, Any]) -> Image.Image:
-    """Slide 6: Ground truth reveal, TEST benchmark summary, Go/No-Go decision."""
+def build_slide_benchmark(run: dict[str, Any], report: dict[str, Any]) -> Image.Image:
     canvas, draw = _draw_base_frame(
-        "Benchmark & Truth Reveal (TEST 100-Case Split)",
-        "Final ground-truth verification on frozen test split with baseline comparisons.",
+        "Reveal and TEST Benchmark",
+        "Reveal is the scorer grade. The table is report.json.",
         "Benchmarks",
     )
+    font_bold = _load_font(12, bold=True)
+    font_body = _load_font(11)
+    graded = run["grade"]
+    draw.rectangle([(240, 78), (WIDTH - 20, 148)], fill=CARD_BG, outline=ACCENT_GREEN)
+    reveal = [
+        f"Submitted: {run['submitted_text']}",
+        f"Revealed truth: {run['truth_text']}",
+        f"Scorer top1_hit {graded.top1_hit} top3_hit {graded.top3_hit} status {graded.status}",
+    ]
+    _draw_lines(draw, 255, 86, reveal, font_body, TEXT_WHITE, step=18)
 
-    font_bold = _load_font(13, bold=True)
-    font_body = _load_font(11, bold=False)
-
-    # Reveal banner for CASE-001
-    draw.rectangle([(240, 80), (WIDTH - 20, 140)], fill=CARD_BG, outline=ACCENT_GREEN)
-    draw.text((255, 88), "CASE-001 Investigation Result:", font=font_bold, fill=ACCENT_GREEN)
+    seeds = report.get("config_seeds") or {}
     draw.text(
-        (255, 110),
-        "Submitted Diagnosis: MASK_SHIFT at S03 (shift=6)",
-        font=font_body,
-        fill=TEXT_WHITE,
-    )
-    draw.text(
-        (580, 110),
-        "Revealed Truth: MASK_SHIFT at S03 (shift=6) -> [ MATCH: CORRECT ]",
-        font=font_bold,
-        fill=ACCENT_GREEN,
-    )
-
-    # 100-Case Benchmark Summary Table
-    draw.text(
-        (240, 155),
-        "Frozen 100-Case TEST Split Evaluation (n=100 cases, seed 20000-20099):",
+        (240, 158),
+        f"TEST n={report['n_total']} seeds {seeds.get('start')}-{seeds.get('end')}",
         font=font_bold,
         fill=TEXT_WHITE,
     )
-
     table_y = 180
-    draw.rectangle([(240, table_y), (WIDTH - 20, table_y + 24)], fill=PANEL_BG)
-    draw.text((250, table_y + 4), "METHOD", font=font_bold, fill=TEXT_MUTED)
-    draw.text((370, table_y + 4), "TOP-1 ACCURACY", font=font_bold, fill=TEXT_MUTED)
-    draw.text((510, table_y + 4), "TOP-3 ACCURACY", font=font_bold, fill=TEXT_MUTED)
-    draw.text((650, table_y + 4), "MEAN RUNTIME", font=font_bold, fill=TEXT_MUTED)
-    draw.text((790, table_y + 4), "PAIRED DIFF (vs Full)", font=font_bold, fill=TEXT_MUTED)
+    draw.rectangle([(240, table_y), (WIDTH - 20, table_y + 20)], fill=PANEL_BG)
+    for x, label in (
+        (250, "METHOD"),
+        (340, "TOP-1"),
+        (560, "TOP-3"),
+        (760, "RUNTIME"),
+        (860, "FULL-THIS"),
+    ):
+        draw.text((x, table_y + 3), label, font=font_bold, fill=TEXT_MUTED)
+    for index, name in enumerate(_method_order(report)):
+        block = report["by_method"][name]
+        row_y = table_y + 24 + index * 24
+        fill = CARD_BG if name == "Full" else PANEL_BG
+        draw.rectangle([(240, row_y), (WIDTH - 20, row_y + 22)], fill=fill)
+        color = ACCENT_BLUE if name == "Full" else TEXT_WHITE
+        draw.text((250, row_y + 3), name, font=font_bold, fill=color)
+        draw.text((340, row_y + 3), _accuracy_text(block["Top1"]), font=font_body, fill=TEXT_WHITE)
+        draw.text((560, row_y + 3), _accuracy_text(block["Top3"]), font=font_body, fill=TEXT_WHITE)
+        runtime = _runtime_text(float(block["Runtime"]["mean_elapsed_ms"]))
+        draw.text((760, row_y + 3), runtime, font=font_body, fill=TEXT_MUTED)
+        draw.text((860, row_y + 3), _paired_text(report, name), font=font_body, fill=TEXT_WHITE)
 
-    benchmark_rows = [
-        (
-            "Full (Silicon CSI)",
-            "100.0% (100/100) [1.0, 1.0]",
-            "100.0% (100/100)",
-            "1.75 s / case",
-            "Baseline reference",
-        ),
-        (
-            "B1 (Image-only)",
-            "84.0% (84/100) [0.76, 0.91]",
-            "100.0% (100/100)",
-            "1.55 s / case",
-            "-16.0% (16 height misses)",
-        ),
-        (
-            "B0 (Random Prior)",
-            "4.0% (4/100) [0.01, 0.09]",
-            "16.0% (16/100)",
-            "0.01 s / case",
-            "-96.0% (Random guess)",
-        ),
-        (
-            "H0 (Null Predictor)",
-            "20.0% (20/100) [0.12, 0.28]",
-            "20.0% (20/100)",
-            "0.00 s / case",
-            "-80.0% (Always no-fault)",
-        ),
-    ]
-
-    for i, (mname, top1, top3, rtime, pdiff) in enumerate(benchmark_rows):
-        ry = table_y + 28 + i * 28
-        row_bg = CARD_BG if i == 0 else PANEL_BG
-        outline_c = ACCENT_BLUE if i == 0 else None
-        draw.rectangle([(240, ry), (WIDTH - 20, ry + 26)], fill=row_bg, outline=outline_c)
-        color = ACCENT_BLUE if i == 0 else TEXT_WHITE
-        draw.text((250, ry + 5), mname, font=font_bold, fill=color)
-        draw.text(
-            (370, ry + 5),
-            top1,
-            font=font_body,
-            fill=ACCENT_GREEN if "100" in top1 else TEXT_WHITE,
-        )
-        draw.text((510, ry + 5), top3, font=font_body, fill=TEXT_WHITE)
-        draw.text((650, ry + 5), rtime, font=font_body, fill=TEXT_MUTED)
-        pdiff_c = ACCENT_RED if "-" in pdiff else ACCENT_GREEN
-        draw.text((790, ry + 5), pdiff, font=font_body, fill=pdiff_c)
-
-    # Gate & Decision Box
-    gate_y = 320
-    draw.rectangle(
-        [(240, gate_y), (WIDTH - 20, HEIGHT - 40)],
-        fill=PANEL_BG,
-        outline=BORDER_COLOR,
-    )
-    draw.text(
-        (255, gate_y + 12),
-        "Blueprint Section 11.4 Acceptance Gates:",
-        font=font_bold,
-        fill=TEXT_WHITE,
-    )
-
-    gates = [
-        "Gate 1: Full Top-1 >= 0.65 -> PASSED (Real: 1.000)",
-        "Gate 2: Full Top-3 >= 0.80 -> PASSED (Real: 1.000)",
-        "Gate 3: Full Top-1 significantly beats random baseline B0 (p < 0.001) -> PASSED",
-        "Gate 4: Runtime per case < 15.0 seconds -> PASSED (Real mean: 1.75 s)",
-        "Decision: GO (All criteria satisfied for Release Candidate v0.1.0-rc1)",
-    ]
-    gy = gate_y + 36
-    for g in gates:
-        is_go = "Decision: GO" in g
-        g_color = ACCENT_GREEN if is_go or "PASSED" in g else TEXT_WHITE
-        draw.text((255, gy), g, font=_load_font(11, bold=is_go), fill=g_color)
-        gy += 20
-
-    draw.text(
-        (255, gy + 8),
-        "Note: TEST v1 (before tag refactoring) and v2 results both preserved. "
-        "Zero synthetic benchmarks fabricated.",
-        font=_load_font(10, bold=False),
-        fill=TEXT_MUTED,
-    )
-
+    y = table_y + 24 + 3 * 24 + 8
+    y = _draw_lines(draw, 250, y, _gate_lines(report), font_body, TEXT_WHITE, step=16)
+    _draw_lines(draw, 250, y + 4, _failure_lines(report), font_body, ACCENT_AMBER, step=16)
     return canvas
+
+
+def _gif_frames(
+    run: dict[str, Any],
+    recipe: Any,
+    stills: dict[str, Image.Image],
+) -> tuple[list[Image.Image], list[int]]:
+    """Frames and per-frame durations that add up to the 90-second script.
+
+    GIF delays are stored in centiseconds, so each duration is a multiple of 10 ms.
+    """
+    frames = [stills["01_home_screen.png"]]
+    durations = [HOME_MS]
+    step_count = len(recipe.steps)
+    step_ms = (TIMELINE_MS // step_count // 10) * 10
+    extra = TIMELINE_MS - step_ms * step_count
+    for index in range(step_count):
+        frames.append(build_timeline_step(run, recipe, index))
+        durations.append(step_ms + (extra if index == step_count - 1 else 0))
+    frames.extend(
+        [
+            stills["03_target_vs_observation.png"],
+            stills["04_diagnosis_and_probe.png"],
+            stills["05_counterfactual_replay.png"],
+            stills["06_benchmarks_and_reveal.png"],
+        ]
+    )
+    durations.extend([COMPARE_MS, DIAGNOSIS_MS, COUNTERFACTUAL_MS, REVEAL_MS])
+    expected = HOME_MS + TIMELINE_MS + COMPARE_MS + DIAGNOSIS_MS + COUNTERFACTUAL_MS + REVEAL_MS
+    if sum(durations) != expected or any(item % 10 != 0 for item in durations):
+        raise RuntimeError("demo frame durations do not add up to 90 seconds")
+    return frames, durations
 
 
 def make_demo() -> list[Path]:
-    """Execute the full demo pipeline and write assets/demo_images and assets/demo.gif."""
+    """Run CASE-001 and write assets/demo_images plus assets/demo.gif."""
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     DEMO_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+    recipe = load_recipe(PROJECT_ROOT / "recipes" / "via_basic_v1.json")
+    print("Running CASE-001: generate, diagnose, probe, replay, score...")
+    run = run_case_001(recipe)
+    test_report = _load_test_report()
 
-    recipe_file = PROJECT_ROOT / "recipes" / "via_basic_v1.json"
-    recipe = load_recipe(recipe_file)
-
-    # 1. Nominal simulation
-    sim_result = simulate(recipe)
-
-    # 2. Generate CASE-001 with real MASK_SHIFT fault
-    seed = 1
-    fault = fault_for(seed, DEV_CATEGORIES[seed % len(DEV_CATEGORIES)], recipe)
-    case_gen = generate_case(recipe, "CASE-001", seed, fault)
-    public_case = case_gen.bundle.public_case
-
-    case_info = {
-        "case_id": "CASE-001",
-        "recipe_id": recipe.recipe_id,
-        "width": public_case.simulation.width,
-        "height": public_case.simulation.height,
-        "budget": public_case.inspection_budget,
+    stills = {
+        "01_home_screen.png": build_slide_home(run),
+        "02_fabrication_timeline.png": build_slide_timeline(run, recipe),
+        "03_target_vs_observation.png": build_slide_compare(run),
+        "04_diagnosis_and_probe.png": build_slide_diagnosis(run),
+        "05_counterfactual_replay.png": build_slide_counterfactual(run),
+        "06_benchmarks_and_reveal.png": build_slide_benchmark(run, test_report),
     }
+    saved: list[Path] = []
+    for name, image in stills.items():
+        path = DEMO_IMAGES_DIR / name
+        image.save(path)
+        saved.append(path)
+        print(f"Saved screenshot: {path}")
 
-    # 3. Diagnose using real Bayesian likelihood
-    obs = PublicObservations(
-        image=case_gen.observations.image,
-        records=case_gen.observations.observations,
-    )
-    diag_report = diagnose(public_case, obs, recipe=recipe)
-
-    # 4. Counterfactual replay of Top-1 candidate
-    top_cand = diag_report.top_candidates[0]
-    hyp = hypothesis_from_mapping(
-        {
-            "fault_type": top_cand.fault_type,
-            "step_id": top_cand.step_id,
-            "parameters": dict(top_cand.parameters),
-        }
-    )
-    cf_report = replay_counterfactual(public_case, hyp, observations=obs, recipe=recipe)
-
-    # 5. Load real benchmark results
-    test_report_file = PROJECT_ROOT / "data" / "results" / "test_report" / "report.json"
-    if test_report_file.is_file():
-        with open(test_report_file, encoding="utf-8") as f:
-            test_summary = json.load(f)
-    else:
-        test_summary = {}
-
-    # Build slides
-    print("Rendering Slide 1: Home...")
-    slide1 = build_slide_1_home(case_info)
-    print("Rendering Slide 2: Timeline...")
-    slide2 = build_slide_2_timeline(sim_result)
-    print("Rendering Slide 3: Compare...")
-    slide3 = build_slide_3_compare(sim_result.final_grid, case_gen.observations.image)
-    print("Rendering Slide 4: Diagnosis & Probes...")
-    slide4 = build_slide_4_diagnosis(diag_report.top_candidates)
-    print("Rendering Slide 5: Counterfactual Replay...")
-    slide5 = build_slide_5_counterfactual(cf_report, case_gen.observations.image)
-    print("Rendering Slide 6: Benchmark & Reveal...")
-    slide6 = build_slide_6_benchmark(test_summary)
-
-    slides = [
-        ("01_home_screen.png", slide1),
-        ("02_fabrication_timeline.png", slide2),
-        ("03_target_vs_observation.png", slide3),
-        ("04_diagnosis_and_probe.png", slide4),
-        ("05_counterfactual_replay.png", slide5),
-        ("06_benchmarks_and_reveal.png", slide6),
-    ]
-
-    saved_paths: list[Path] = []
-    for filename, img in slides:
-        out_path = DEMO_IMAGES_DIR / filename
-        img.save(out_path)
-        saved_paths.append(out_path)
-        print(f"Saved screenshot: {out_path}")
-
-    # Build animated GIF
-    gif_frames = [slide for _, slide in slides]
-    print(f"Compiling animated GIF to {GIF_PATH}...")
-    gif_frames[0].save(
+    frames, durations = _gif_frames(run, recipe, stills)
+    frames[0].save(
         GIF_PATH,
         save_all=True,
-        append_images=gif_frames[1:],
-        duration=2500,  # 2500 ms per frame
+        append_images=frames[1:],
+        duration=durations,
         loop=0,
     )
-    saved_paths.append(GIF_PATH)
-    print(f"Saved animated GIF: {GIF_PATH} ({GIF_PATH.stat().st_size} bytes)")
-
-    return saved_paths
+    cycle_s = sum(durations) / 1000.0
+    saved.append(GIF_PATH)
+    probe = run["probe"]
+    before = run["before"]
+    print(
+        "CASE-001 probe "
+        f"{probe['probe']} x={probe['x']} value={probe['value']} "
+        f"cost={probe['cost']} remaining={probe['remaining']} "
+        f"automatic={probe['automatic']}"
+    )
+    for candidate in before.top_candidates:
+        print(
+            f"  rank {candidate.rank} {_describe_candidate(candidate)} "
+            f"loss={_format_loss(candidate.loss)} "
+            f"weight={_format_weight(candidate.relative_weight)}"
+        )
+    print("After the probe:")
+    for candidate in run["after"].top_candidates:
+        print(
+            f"  rank {candidate.rank} {_describe_candidate(candidate)} "
+            f"loss={_format_loss(candidate.loss)} "
+            f"weight={_format_weight(candidate.relative_weight)}"
+        )
+    report = run["counterfactual"]
+    print(
+        "Counterfactual "
+        f"fit={_format_loss(report.hypothesis_fit_loss)} "
+        f"nominal={_format_loss(report.nominal_fit_loss)} "
+        f"before={_format_error(report.repair_target_error_before)} "
+        f"cells_before={report.defect_cells_before} "
+        f"after={_format_error(report.repair_target_error_after)} "
+        f"cells_after={report.defect_cells_after} "
+        f"delta={_format_error(report.delta_error)} "
+        f"supported={report.root_cause_supported}"
+    )
+    print(f"Submitted {run['submitted_text']}")
+    print(
+        f"Revealed {run['truth_text']} "
+        f"top1_hit={run['grade'].top1_hit} top3_hit={run['grade'].top3_hit}"
+    )
+    print(f"Saved GIF: {GIF_PATH} cycle={cycle_s:.1f}s bytes={GIF_PATH.stat().st_size}")
+    return saved
 
 
 if __name__ == "__main__":
