@@ -74,14 +74,25 @@ def test_val_benchmark_report_on_two_cases(tmp_path: Path) -> None:
     assert summary["n_total"] == 2
     assert summary["n_no_fault"] == 1
     assert summary["seeds"] == [10_000, 10_001]
-    assert summary["n_identifiable"] == 0
-    assert summary["n_nonidentifiable"] == 0
-    assert summary["n_requires_validation"] == 2
+    tags = [case["identifiability_tag"] for case in summary["cases"]]
+    assert summary["n_identifiable"] == tags.count("identifiable")
+    assert summary["n_nonidentifiable"] == tags.count("nonidentifiable")
+    assert summary["n_requires_validation"] == 0
+    assert set(tags) <= {"identifiable", "nonidentifiable"}
+    assert [case["case_id"] for case in summary["cases"]] == ["VAL-001", "VAL-002"]
+    for case in summary["cases"]:
+        assert str(case["seed"]) not in case["case_id"]
+        assert case["seed"] in summary["seeds"]
     assert summary["bootstrap"] == {"B": 1000, "seed": 20261023, "unit": "case", "ci": 0.95}
     assert summary["calibration"]["temperature"] is None
     assert re.fullmatch(r"[0-9a-f]{40}", summary["commit"])
-    assert summary["identifiable_subset"]["note"] == "insufficient sample"
-    assert summary["identifiable_subset"]["by_method"]["Full"]["Top1"]["low"] is None
+    subset = summary["identifiable_subset"]
+    if summary["n_identifiable"] >= 2:
+        assert subset["note"] is None
+        assert subset["by_method"]["Full"]["Top1"]["low"] is not None
+    else:
+        assert subset["note"] == "insufficient sample"
+        assert subset["by_method"]["Full"]["Top1"]["low"] is None
     assert set(summary["methods"]) == {"Full", "B0", "B1"}
     assert set(summary["paired"]) == {"Full_minus_B0", "Full_minus_B1", "B1_minus_B0"}
     for name in ("Full", "B0", "B1"):

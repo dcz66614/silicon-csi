@@ -2225,3 +2225,24 @@ positive TEST-20000 Full=hit B0=miss B1=hit
 positive decision TEST n_total=100 Full Top1=1.0 Go
 negative retuned_benchmark 2 TEST seeds 20000-20099 are not run by this evaluator out_exists False
 ```
+
+## P5 / T23fix / 2026-10-25
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:** `src/silicon_csi/evaluation/benchmark.py` now names VAL seeds 10000-10099 as `VAL-001`..`VAL-100` and TEST seeds 20000-20099 as `TEST-001`..`TEST-100`. DEV ids still carry the seed. The seed remains `PrivateTruth.master_seed` and the `seed` field of the evaluation report. `src/silicon_csi/cases/generator.py` writes `identifiability_tag` from the forward simulator and `enumerate_hypotheses`. Another candidate is `nonidentifiable` when its noise-free public image matches and every public height is within `height_sigma`. Otherwise the tag is `identifiable`. `requires_validation` is used only when that comparison cannot run. The check does not draw observation noise and does not read `case_id`. Diagnostics do not read the tag. No diagnosis parameter, prior, threshold, or `configs/frozen_v1.yaml` value was changed.
+
+2. **Minimal runnable command:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   python -m silicon_csi.cli benchmark --config configs/bench_val.yaml --out data/results/val_report --overwrite
+   ```
+
+   Exit 0. The last stdout line was `VAL n_total=100 Full Top1=1.0`. TEST was not run.
+
+3. **Real test and quality results:** `python -m pytest -q` printed `704 passed, 1 warning in 294.21s (0:04:54)`. The warning is Pytest's cache directory access denial, not a failed test. `ruff check .` printed `All checks passed!`. `ruff format --check .` printed `85 files already formatted`. New tests cover opaque VAL/TEST ids and exported public files, observation independence from the case id, one identifiable case, one nonidentifiable case, and `requires_validation` when the candidate comparison cannot run.
+
+4. **Positive and negative concrete results:** VAL public ids are `VAL-001` for seed 10000 through `VAL-100` for seed 10099. No case id contains its seed. The report still lists seeds 10000-10099. Counts: `n_total=100`, `n_identifiable=73`, `n_nonidentifiable=27`, `n_requires_validation=0`, `n_no_fault=20`. The identifiable subset is n=73, note null, Full Top1 1.0 (73/73) with bootstrap low 1.0 and high 1.0. Full Top1 on all 100 cases is 1.0. By category, identifiable/nonidentifiable is NO_FAULT 20/0, MASK_SHIFT 20/0, OVERETCH 20/0, UNDERDEPOSIT 3/17, PARTICLE_BLOCK 10/10. A MASK_SHIFT of 6 on S03 is `identifiable`. A PARTICLE_BLOCK at x 49-51 on S04 is `nonidentifiable` because it shares the public image and heights with the width-4 block at x 48-52. Replacing the candidate comparison with a raised error leaves `requires_validation` and still returns the case.
+
+5. **Deviations from the blueprint:** DEV ids still embed the seed; section 7.4 allows that for the development set. The image test is exact equality rather than the label-flip rate, because one wrong cell is a worse likelihood fit than one `height_sigma` of height noise. Height slack is the case profile's `height_sigma`, not a diagnosis threshold. The on-disk TEST report was not regenerated, so it still has the old `TEST-{seed}` ids from the T23 run. `data/results/` stays gitignored. Golden digests, frozen parameters, and the diagnoser were not edited.

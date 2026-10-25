@@ -479,11 +479,15 @@ def run_val_benchmark(
 
 
 def _val_case_id(seed: int) -> str:
-    return f"VAL-{seed}"
+    """Public VAL id. The seed stays in the private truth and the report."""
+
+    return f"VAL-{seed - VAL_SEED_START + 1:03d}"
 
 
 def _test_case_id(seed: int) -> str:
-    return f"TEST-{seed}"
+    """Public TEST id. The seed stays in the private truth and the report."""
+
+    return f"TEST-{seed - TEST_SEED_START + 1:03d}"
 
 
 def _run_split_benchmark(

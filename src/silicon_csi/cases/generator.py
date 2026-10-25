@@ -9,6 +9,7 @@ from silicon_csi.cases.recipes import recipe_hash
 from silicon_csi.cases.schema import (
     CaseBundle,
     FaultSpec,
+    IdentifiabilityTag,
     ObservationProfile,
     PrivateTruth,
     ProbeType,
@@ -17,12 +18,22 @@ from silicon_csi.cases.schema import (
 )
 from silicon_csi.config import PublicSimulationConfig
 from silicon_csi.core.random import create_rng_streams
-from silicon_csi.core.simulator import simulate
+from silicon_csi.core.simulator import SimulationResult, simulate
+from silicon_csi.diagnostics.hypotheses import enumerate_hypotheses
+from silicon_csi.diagnostics.likelihood import PredictedObservations, predict_expected
 
 PUBLIC_IMAGE_FILE = "observed_lowres.png"
 PUBLIC_OBSERVATIONS_FILE = "observations.jsonl"
 ALLOWED_PROBES: tuple[ProbeType, ...] = ("WINDOW_SCAN", "HEIGHT_PROBE", "MATERIAL_PROBE")
 DEFAULT_INSPECTION_BUDGET = 8
+
+# Noise-free public observations for one recipe and profile. The case id and
+# the observation seed are not part of the key: candidate worlds do not
+# depend on either.
+_CANDIDATE_OBSERVATIONS: dict[
+    tuple[str, str],
+    tuple[tuple[FaultSpec | None, PredictedObservations], ...],
+] = {}
 
 
 @dataclass(frozen=True)
@@ -90,6 +101,7 @@ def generate_case(
         case_id=case_id,
         true_hypothesis=true_hypothesis,
         master_seed=master_seed,
+        identifiability_tag=_identifiability_tag(recipe, true_hypothesis, faulty, profile),
         golden_final_grid_sha256=nominal.final_digest,
         faulty_final_grid_sha256=faulty.final_digest,
     )
@@ -133,4 +145,81 @@ def rebuild_observation_service(
         public_case.inspection_budget,
         public_case.allowed_probes,
         create_rng_streams(private_truth.master_seed).observation,
+    )
+
+
+def _identifiability_tag(
+    recipe: Recipe,
+    true_hypothesis: FaultSpec | None,
+    truth: SimulationResult,
+    profile: ObservationProfile,
+) -> IdentifiabilityTag:
+    """Estimate whether another candidate matches the true public observation.
+
+    ``requires_validation`` is only used when that comparison cannot run.
+    The check reads the forward simulator and the candidate set. It does not
+    draw observation noise, so the published image stays independent of the
+    case id.
+    """
+
+    try:
+        candidates = _candidate_observations(recipe, profile)
+        true_observation = predict_expected(truth, profile)
+    except Exception:
+        return "requires_validation"
+    if not candidates:
+        return "requires_validation"
+    for fault, predicted in candidates:
+        if _same_fault(fault, true_hypothesis):
+            continue
+        if _within_observation_noise(true_observation, predicted, profile):
+            return "nonidentifiable"
+    return "identifiable"
+
+
+def _candidate_observations(
+    recipe: Recipe,
+    profile: ObservationProfile,
+) -> tuple[tuple[FaultSpec | None, PredictedObservations], ...]:
+    key = (recipe_hash(recipe), profile.model_dump_json())
+    cached = _CANDIDATE_OBSERVATIONS.get(key)
+    if cached is not None:
+        return cached
+    space = enumerate_hypotheses(recipe)
+    rows = tuple(
+        (
+            hypothesis.fault,
+            predict_expected(simulate(recipe, overrides=hypothesis.fault), profile),
+        )
+        for hypothesis in space.hypotheses
+    )
+    _CANDIDATE_OBSERVATIONS[key] = rows
+    return rows
+
+
+def _same_fault(left: FaultSpec | None, right: FaultSpec | None) -> bool:
+    if left is None or right is None:
+        return left is None and right is None
+    return left == right
+
+
+def _within_observation_noise(
+    truth: PredictedObservations,
+    other: PredictedObservations,
+    profile: ObservationProfile,
+) -> bool:
+    """True when the other candidate is inside the public sensor tolerance.
+
+    The downsampled images must match. One wrong cell is a worse fit, under
+    the label-flip likelihood, than a height error of one ``height_sigma``.
+    Each public height may differ by at most that sigma.
+    """
+
+    if truth.image.shape != other.image.shape:
+        return False
+    if not bool((truth.image == other.image).all()):
+        return False
+    limit = profile.height_sigma
+    return all(
+        abs(truth.height_at(x) - other.height_at(x)) <= limit for x in profile.public_height_probe_x
     )
