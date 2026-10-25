@@ -2317,3 +2317,7 @@ The benchmark slide lists Full, B1, and B0 from `by_method`. Gate lines use `gat
 `python -m ruff check .` printed `All checks passed!`. `python -m pytest -q` printed `704 passed, 1 warning in 255.79s`. The warning is Pytest's cache directory access denial. The API examples in `docs/API_CONTRACTS.md`, run in document order through section 4, exited 0. Section 5 was not executed. `src/` was not changed.
 
 The `LICENSE` file is unchanged. It is still the all-rights-reserved placeholder. Selecting a license is an open decision for the project owner.
+
+## T24 licence / 2026-10-25
+
+The licence open decision is resolved: the project owner chose MIT. `LICENSE` now contains the standard MIT License text with the copyright line `Copyright (c) 2026 Chengze Du`. `pyproject.toml` declares `license = "MIT"`, and `README.md` shows the MIT licence badge and Project License bullet. No code, tests, or data were changed.

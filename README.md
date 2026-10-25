@@ -1,7 +1,7 @@
 # Silicon CSI: Virtual Semiconductor Failure Forensics Laboratory
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![License](https://img.shields.io/badge/license-Clean--Room%20Audit%20Passed-green.svg)](docs/SOURCE_PROVENANCE.md)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/status-Release%20Candidate%20v0.1.0--rc1-success.svg)](docs/IMPLEMENTATION_LOG.md)
 [![Tests](https://img.shields.io/badge/tests-704%20passed-brightgreen.svg)](tests/)
 
@@ -165,4 +165,4 @@ silicon-csi/
 ## License & Compliance
 
 - **Dependencies:** All runtime and development dependencies (`numpy`, `scipy`, `pydantic`, `streamlit`, `plotly`, `Pillow`, `PyYAML`, `pytest`, `ruff`) are under permissive OSI-approved licenses (BSD-3-Clause, MIT, Apache-2.0, HPND). There is zero GPL or copyleft contamination. See [`docs/SOURCE_PROVENANCE.md`](docs/SOURCE_PROVENANCE.md).
-- **Project License:** Copyright (c) 2026 Silicon CSI contributors. Official `LICENSE` file is present in the repository root.
+- **Project License:** The project is released under the MIT License, Copyright (c) 2026 Chengze Du, see [`LICENSE`](LICENSE).
