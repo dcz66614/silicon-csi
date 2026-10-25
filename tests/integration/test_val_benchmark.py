@@ -1,4 +1,4 @@
-"""T18: VAL benchmark report, and a hard stop before any TEST seed is run."""
+"""T18: VAL benchmark report. T23 prepares the frozen TEST range without scoring it."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pytest
 from silicon_csi.cli import main
 from silicon_csi.evaluation.benchmark import (
     load_bench_config,
+    prepare_test_run,
     prepare_val_run,
     run_val_benchmark,
 )
@@ -44,10 +45,23 @@ def test_val_config_is_the_only_accepted_split() -> None:
         prepare_val_run(load_bench_config(TEST_CONFIG))
 
 
-def test_benchmark_cli_refuses_the_test_config(tmp_path: Path) -> None:
-    code = main(["benchmark", "--config", str(TEST_CONFIG), "--out", str(tmp_path)])
+def test_frozen_test_config_is_prepared_and_a_retuned_config_is_refused(tmp_path: Path) -> None:
+    prepared = prepare_test_run(load_bench_config(TEST_CONFIG))
+    assert prepared["seeds"] == tuple(range(20_000, 20_100))
+    assert prepared["max_simulations"] == 300
+    tampered = tmp_path / "bench_test_open.yaml"
+    tampered.write_text(
+        TEST_CONFIG.read_text(encoding="utf-8").replace(
+            "max_simulations: 300",
+            "max_simulations: 1",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    code = main(["benchmark", "--config", str(tampered), "--out", str(out)])
     assert code == 2
-    assert list(tmp_path.iterdir()) == []
+    assert not out.exists()
 
 
 def test_val_benchmark_report_on_two_cases(tmp_path: Path) -> None:

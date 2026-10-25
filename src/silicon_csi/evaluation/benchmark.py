@@ -1,8 +1,8 @@
-"""Batch-generate the fixed DEV cases and score a DEV or VAL config.
+"""Batch-generate the fixed DEV cases and score a DEV, VAL, or frozen TEST config.
 
 The fixed case batch is seeds 0-49. A DEV benchmark config may use seeds
 0-199, which is the blueprint DEV range. VAL is seeds 10000-10099.
-TEST seeds 20000-20099 are refused.
+TEST seeds 20000-20099 run only from the frozen config, as the full range.
 """
 
 from __future__ import annotations
@@ -32,12 +32,24 @@ from silicon_csi.cases.schema import (
 )
 from silicon_csi.cases.storage import save_case
 from silicon_csi.core.random import create_rng_streams
-from silicon_csi.diagnostics.hypotheses import PARTICLE_BLOCK_WIDTHS
-from silicon_csi.diagnostics.infer import PublicObservations, diagnose
+from silicon_csi.diagnostics.hypotheses import (
+    DEFAULT_MAX_SIMULATIONS,
+    H0_PRIOR,
+    PARTICLE_BLOCK_WIDTHS,
+)
+from silicon_csi.diagnostics.infer import (
+    _HEIGHT_SLACK_CELLS,
+    _OUT_OF_MODEL_IMAGE_DISAGREEMENT,
+    PublicObservations,
+    diagnose,
+)
 from silicon_csi.evaluation.baselines import image_only_baseline, random_baseline
+from silicon_csi.evaluation.confidence import mean_ci, paired_difference_ci
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_RECIPE_PATH = PROJECT_ROOT / "recipes" / "via_basic_v1.json"
+FROZEN_PARAMETERS_PATH = PROJECT_ROOT / "configs" / "frozen_v1.yaml"
+_TEST_REFUSAL = "TEST seeds 20000-20099 are not run by this evaluator"
 SUMMARY_RELATIVE_PATH = Path("data") / "results" / "dev_cases_summary.json"
 
 DEV_SEEDS = tuple(range(50))
@@ -243,7 +255,7 @@ def prepare_val_run(config: Mapping[str, Any]) -> dict[str, Any]:
     selected = range(start, end + 1)
     overlaps_test = any(TEST_SEED_START <= seed <= TEST_SEED_END for seed in selected)
     if profile.casefold() == "test" or overlaps_test:
-        raise ValueError("TEST seeds 20000-20099 are not run by this evaluator")
+        raise ValueError(_TEST_REFUSAL)
     if profile.casefold() != "val" or start < VAL_SEED_START or end > VAL_SEED_END:
         raise ValueError("this evaluator only runs VAL seeds 10000-10099")
     if config.get("difficulty", "standard") != "standard":
@@ -287,7 +299,7 @@ def prepare_dev_run(config: Mapping[str, Any]) -> dict[str, Any]:
     selected = range(start, end + 1)
     overlaps_test = any(TEST_SEED_START <= seed <= TEST_SEED_END for seed in selected)
     if profile.casefold() == "test" or overlaps_test:
-        raise ValueError("TEST seeds 20000-20099 are not run by this evaluator")
+        raise ValueError(_TEST_REFUSAL)
     if profile.casefold() != "dev" or start < DEV_CONFIG_SEED_START or end > DEV_CONFIG_SEED_END:
         raise ValueError("this evaluator only runs DEV seeds 0-199")
     if config.get("difficulty", "standard") != "standard":
@@ -308,6 +320,91 @@ def prepare_dev_run(config: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def prepare_test_run(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Return seeds 20000-20099 when ``config`` is the frozen TEST entry.
+
+    The frozen file itself is accepted. ``configs/bench_test.yaml`` is accepted
+    when it points at that file and keeps the same seeds, difficulty, and
+    simulation budget. Any other TEST config is refused before a case is built.
+    """
+
+    frozen = load_bench_config(FROZEN_PARAMETERS_PATH)
+    _require_locked_test_record(frozen)
+    if not _is_frozen_test_config(config, frozen):
+        raise ValueError(_TEST_REFUSAL)
+    selected = tuple(range(TEST_SEED_START, TEST_SEED_END + 1))
+    return {
+        "seeds": selected,
+        "start": TEST_SEED_START,
+        "end": TEST_SEED_END,
+        "max_simulations": DEFAULT_MAX_SIMULATIONS,
+        "difficulty": "standard",
+    }
+
+
+def _require_locked_test_record(frozen: Mapping[str, Any]) -> None:
+    """Refuse a frozen file whose scoring parameters drifted from the code."""
+
+    expected_observation = {
+        "image_shape": [48, 64],
+        "label_flip_probability": 0.02,
+        "height_sigma": 1.0,
+        "public_height_probe_x": [16, 32, 48, 64, 80, 96],
+    }
+    expected_thresholds = {
+        "out_of_model_image_disagreement": _OUT_OF_MODEL_IMAGE_DISAGREEMENT,
+        "height_slack_cells": _HEIGHT_SLACK_CELLS,
+        "ambiguous_rule": "one_height_cell",
+    }
+    expected_bootstrap = {"B": 1000, "seed": 20261023, "unit": "case", "ci": 0.95}
+    priors = frozen.get("priors")
+    calibration = frozen.get("calibration")
+    locked = (
+        frozen.get("profile") == "test"
+        and frozen.get("seeds") == {"start": TEST_SEED_START, "end": TEST_SEED_END}
+        and frozen.get("difficulty") == "standard"
+        and frozen.get("max_simulations") == DEFAULT_MAX_SIMULATIONS
+        and frozen.get("inspection_budget") == 8
+        and frozen.get("simulation") == {"width": 128, "height": 96, "substrate_start_z": 64}
+        and frozen.get("observation") == expected_observation
+        and isinstance(priors, Mapping)
+        and priors.get("h0") == H0_PRIOR
+        and priors.get("fault_mass") == 1.0 - H0_PRIOR
+        and frozen.get("thresholds") == expected_thresholds
+        and isinstance(calibration, Mapping)
+        and calibration.get("temperature") is None
+        and frozen.get("bootstrap") == expected_bootstrap
+    )
+    if not locked:
+        raise ValueError(_TEST_REFUSAL)
+
+
+def _is_frozen_test_config(config: Mapping[str, Any], frozen: Mapping[str, Any]) -> bool:
+    if dict(config) == dict(frozen):
+        return True
+    pointer = config.get("frozen_parameters")
+    profile = config.get("profile")
+    if not isinstance(pointer, str) or not isinstance(profile, str):
+        return False
+    if profile.casefold() != "test" or config.get("freeze_after_run") is not True:
+        return False
+    if config.get("schema_version") != "1.0":
+        return False
+    if config.get("seeds") != frozen.get("seeds"):
+        return False
+    if config.get("difficulty") != frozen.get("difficulty"):
+        return False
+    if config.get("max_simulations") != frozen.get("max_simulations"):
+        return False
+    path = Path(pointer)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    try:
+        return path.resolve() == FROZEN_PARAMETERS_PATH.resolve()
+    except OSError:
+        return False
+
+
 def run_benchmark(
     config_path: str | Path,
     out_dir: str | Path,
@@ -316,7 +413,12 @@ def run_benchmark(
     recipe: Recipe | None = None,
     overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Score the split named by ``config``. TEST is refused before any case is built."""
+    """Score the split named by ``config``.
+
+    DEV and VAL stay on their own seeds. TEST scores H0, B0, B1, and Full
+    only when ``config`` is the frozen record or points at it. A TEST subset
+    is refused, so the frozen range cannot be sampled one case at a time.
+    """
 
     config = load_bench_config(config_path)
     profile = config.get("profile")
@@ -329,6 +431,18 @@ def run_benchmark(
             prepared=prepare_dev_run(config),
             split="DEV",
             case_id_for=_case_id,
+        )
+    if isinstance(profile, str) and profile.casefold() == "test":
+        if seeds is not None:
+            raise ValueError(_TEST_REFUSAL)
+        return _run_split_benchmark(
+            out_dir,
+            seeds=None,
+            recipe=recipe,
+            overwrite=overwrite,
+            prepared=prepare_test_run(config),
+            split="TEST",
+            case_id_for=_test_case_id,
         )
     return run_val_benchmark(
         config_path,
@@ -366,6 +480,10 @@ def run_val_benchmark(
 
 def _val_case_id(seed: int) -> str:
     return f"VAL-{seed}"
+
+
+def _test_case_id(seed: int) -> str:
+    return f"TEST-{seed}"
 
 
 def _run_split_benchmark(
@@ -410,6 +528,8 @@ def _run_split_benchmark(
     summary["commit"] = _git_commit()
     summary["runtime_environment"] = _runtime_environment()
     summary["wall_clock_s"] = time.perf_counter() - started
+    if split == "TEST":
+        _attach_test_report(summary)
     destination = _write_report(Path(out_dir), summary, overwrite=overwrite)
     summary["report_path"] = str(destination)
     return summary
@@ -424,7 +544,7 @@ def _selected_seeds(config_seeds: tuple[int, ...], seeds: Sequence[int] | None) 
         if isinstance(seed, bool) or not isinstance(seed, int) or seed not in allowed:
             raise ValueError("only VAL seeds from the config may be scored")
         if TEST_SEED_START <= seed <= TEST_SEED_END:
-            raise ValueError("TEST seeds 20000-20099 are not run by this evaluator")
+            raise ValueError(_TEST_REFUSAL)
         chosen.append(seed)
     if not chosen:
         raise ValueError("VAL benchmark needs at least one seed")
@@ -537,10 +657,105 @@ def _git_commit() -> str:
 
 
 def _runtime_environment() -> dict[str, Any]:
+    processor = platform.processor() or os.environ.get("PROCESSOR_IDENTIFIER")
     return {
         "cpu_count": os.cpu_count(),
         "machine": platform.machine(),
+        "processor": processor or "unknown",
         "python": platform.python_version(),
         "release": platform.release(),
         "system": platform.system(),
     }
+
+
+def _attach_test_report(summary: dict[str, Any]) -> None:
+    """Add the section 11.4 gate, the H0 null, and the Full Top-1 misses.
+
+    H0 always predicts no fault. It is scored from the case label and does
+    not simulate. B0, B1, and Full are the rows already in ``by_method``.
+    """
+
+    cases = summary["cases"]
+    h0_hit = [1.0 if case.get("h0_case") else 0.0 for case in cases]
+    h0_top1 = _indicator_metric(h0_hit)
+    no_fault = int(summary["n_no_fault"])
+    summary["methods"] = ["H0", "B0", "B1", "Full"]
+    summary["baselines"]["H0"] = "always predict no fault; no simulation"
+    summary["frozen_parameters"] = "configs/frozen_v1.yaml"
+    summary["h0_null"] = {
+        "Top1": h0_top1,
+        "Top3": dict(h0_top1),
+        "TypeAcc": {"hits": h0_top1["hits"], "n": h0_top1["n"], "rate": h0_top1["rate"]},
+        "FalseAlarm": {
+            "alarms": 0,
+            "n": no_fault,
+            "rate": None if no_fault == 0 else 0.0,
+        },
+    }
+    summary["paired_with_h0"] = {
+        f"{name}_minus_H0": {
+            "Top1": paired_difference_ci(_method_indicators(cases, name, "top1_hit"), h0_hit),
+            "Top3": paired_difference_ci(_method_indicators(cases, name, "top3_hit"), h0_hit),
+        }
+        for name in ("Full", "B1", "B0")
+    }
+    full_top1 = summary["by_method"]["Full"]["Top1"]["rate"]
+    full_top3 = summary["by_method"]["Full"]["Top3"]["rate"]
+    random_top1 = summary["by_method"]["B0"]["Top1"]["rate"]
+    gates = {
+        "top1_at_least_0.65": full_top1 is not None and full_top1 >= 0.65,
+        "top3_at_least_0.80": full_top3 is not None and full_top3 >= 0.80,
+        "top1_above_random_baseline": (
+            full_top1 is not None and random_top1 is not None and full_top1 > random_top1
+        ),
+    }
+    summary["gates"] = gates
+    summary["go_no_go"] = "Go" if all(gates.values()) else "No-Go"
+    summary["full_top1_misses"] = _full_top1_misses(cases)
+
+
+def _indicator_metric(indicators: Sequence[float]) -> dict[str, Any]:
+    interval = mean_ci(indicators)
+    hits = int(sum(indicators))
+    n = len(indicators)
+    return {
+        "hits": hits,
+        "n": n,
+        "rate": None if n == 0 else hits / n,
+        "low": interval["low"],
+        "high": interval["high"],
+        "sufficient": interval["sufficient"],
+        "B": interval["B"],
+        "seed": interval["seed"],
+    }
+
+
+def _method_indicators(
+    cases: Sequence[Mapping[str, Any]],
+    method: str,
+    key: str,
+) -> list[float]:
+    return [1.0 if case["methods"][method][key] else 0.0 for case in cases]
+
+
+def _full_top1_misses(cases: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    misses: list[dict[str, Any]] = []
+    for case in cases:
+        grade = case["methods"]["Full"]
+        if grade["top1_hit"]:
+            continue
+        misses.append(
+            {
+                "ambiguous": grade["ambiguous"],
+                "case_id": case["case_id"],
+                "category": case["category"],
+                "error": grade.get("error"),
+                "failed": grade["failed"],
+                "false_alarm": grade["false_alarm"],
+                "predicted": grade["top1_fault_type"],
+                "seed": case["seed"],
+                "status": grade["status"],
+                "top3_hit": grade["top3_hit"],
+            }
+        )
+    return misses

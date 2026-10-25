@@ -1,7 +1,7 @@
 """T22: fault limits, empty budgets, grid bounds, and spec exit codes.
 
-The frozen VAL parameters live in ``configs/frozen_v1.yaml``. These tests do
-not generate or score TEST seeds 20000-20099.
+The frozen parameters live in ``configs/frozen_v1.yaml``. These tests prepare
+the TEST seed list and do not generate or score seeds 20000-20099.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from silicon_csi.diagnostics.infer import (
     _OUT_OF_MODEL_IMAGE_DISAGREEMENT,
     one_height_cell_nll,
 )
-from silicon_csi.evaluation.benchmark import load_bench_config, prepare_val_run
+from silicon_csi.evaluation.benchmark import load_bench_config, prepare_test_run, prepare_val_run
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RECIPE_PATH = PROJECT_ROOT / "recipes" / "via_basic_v1.json"
@@ -374,7 +374,7 @@ def test_invalid_configs_use_the_spec_exit_codes(
     assert not (tmp_path / "no-case").exists()
 
 
-def test_frozen_val_parameters_are_locked_and_test_is_refused(
+def test_frozen_parameters_are_locked_and_a_retuned_test_config_is_refused(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -386,6 +386,8 @@ def test_frozen_val_parameters_are_locked_and_test_is_refused(
     assert frozen["profile"] == "test"
     assert frozen["seeds"] == {"start": 20000, "end": 20099}
     assert frozen["seeds"] == bench_test["seeds"]
+    assert bench_test["freeze_after_run"] is True
+    assert bench_test["frozen_parameters"] == "configs/frozen_v1.yaml"
     assert frozen["difficulty"] == "standard"
     assert frozen["difficulty"] == standard["profile"]
     assert frozen["max_simulations"] == DEFAULT_MAX_SIMULATIONS == standard["max_simulations"]
@@ -409,9 +411,18 @@ def test_frozen_val_parameters_are_locked_and_test_is_refused(
     loaded = load_bench_config(FROZEN_PATH)
     with pytest.raises(ValueError, match="TEST seeds 20000-20099"):
         prepare_val_run(loaded)
+    prepared = prepare_test_run(loaded)
+    assert prepared["seeds"] == tuple(range(20_000, 20_100))
+    assert prepare_test_run(load_bench_config(BENCH_TEST_PATH)) == prepared
 
+    retuned = dict(loaded)
+    retuned["max_simulations"] = 299
+    tampered = tmp_path / "retuned.yaml"
+    tampered.write_text(yaml.safe_dump(retuned), encoding="utf-8")
+    with pytest.raises(ValueError, match="TEST seeds 20000-20099"):
+        prepare_test_run(load_bench_config(tampered))
     out = tmp_path / "frozen-out"
-    code = main(["benchmark", "--config", str(FROZEN_PATH), "--out", str(out)])
+    code = main(["benchmark", "--config", str(tampered), "--out", str(out)])
     assert code == 2
     assert "TEST seeds 20000-20099" in capsys.readouterr().err
     assert not out.exists()

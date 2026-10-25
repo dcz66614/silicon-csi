@@ -2157,3 +2157,71 @@ positive VAL Full mean_elapsed_ms 1205.0042599992594 slowest 1265.8941999980016
 negative frozen_benchmark 2 TEST seeds 20000-20099 are not run by this evaluator out_exists False
 negative bad_yaml 2 parser error out_exists False
 ```
+
+## P5 / T23 / 2026-10-25
+
+### Five pieces of evidence
+
+1. **Changed files and module reasons:** `configs/bench_test.yaml` now points at `configs/frozen_v1.yaml` with `frozen_parameters` and keeps `freeze_after_run: true`. `src/silicon_csi/evaluation/benchmark.py` accepts that frozen entry, and the frozen file itself, for seeds 20000-20099. `prepare_val_run` and `prepare_dev_run` still refuse a TEST profile or any seed in that range. A TEST config whose budget, seeds, or pointer do not match the locked record is refused before a case is built. A seed subset of the TEST range is refused, so the 100 cases cannot be sampled one at a time. The TEST report adds the H0 null (always predict no fault, no simulation), the section 11.4 gates, and `full_top1_misses`. `src/silicon_csi/cli.py` prints the Go/No-Go word for a TEST run. The tests that used to invoke the full TEST config now prepare the seed list, or they call the CLI with a retuned file. Comments in `configs/frozen_v1.yaml` no longer say the range is refused. No scoring constant was edited.
+
+2. **Minimal runnable command, run once:**
+
+   ```powershell
+   $env:PYTHONPATH='C:\Users\Du200\Projects\silicon-csi-codex\src'
+   C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe -m silicon_csi.cli benchmark --config configs/bench_test.yaml --out data/results/test_report
+   ```
+
+   Exit 0. The last stdout line was `TEST n_total=100 Full Top1=1.0 Go`. This command was not repeated.
+
+3. **Real test and quality results:** the full suite was `696 passed in 272.27s (0:04:32)`. `ruff check .` printed `All checks passed!`. `ruff format --check .` printed `83 files already formatted`. The new coverage is the frozen-entry check and the retuned-config refusal. Those tests do not generate or score seeds 20000-20099.
+
+4. **Positive and negative concrete results:** the TEST command wrote `data/results/test_report/report.json`, `report.md`, `cases.csv`, and `events.jsonl`. `wall_clock_s` is 346.43262370000593. The file records commit `a6bad30a3975bfe38f12d393720555eb77b83e99`, the parent of this T23 commit, because the run happened before the commit. Runtime environment in the file: processor `Intel64 Family 6 Model 183 Stepping 1, GenuineIntel`, `cpu_count` 20, machine AMD64, system Windows, release 10, Python 3.11.15. On this machine that processor is a 13th Gen Intel Core i7-13650HX, and `platform.platform()` is `Windows-10-10.0.26200-SP0`. Counts: n_total=100, n_no_fault=20, n_identifiable=0, n_nonidentifiable=0, n_requires_validation=100. n_failed=0 for Full, B0, and B1. Every Full status is `ok`. TargetError mean 0.007213541666666669 (n=100). MetalIoU mean 0.8011807013227288 (n=100). Bootstrap B=1000, seed=20261023, unit=case, 95% CI. The case rows do not contain `true_hypothesis`, `master_seed`, or `fault_seed`. `full_top1_misses` is empty. The identifiable subset is n=0 with note `insufficient sample` and null intervals. Go/No-Go is Go: Full Top1 1.0 >= 0.65, Full Top3 1.0 >= 0.80, and Full Top1 1.0 is above B0 Top1 0.04.
+
+   | metric | H0 null | B0 | B1 | Full |
+   | --- | --- | --- | --- | --- |
+   | Top1 | 0.20 (20/100) [0.12, 0.28] | 0.04 (4/100) [0.01, 0.09] | 0.84 (84/100) [0.76, 0.91] | 1.00 (100/100) [1.0, 1.0] |
+   | Top3 | 0.20 (20/100) [0.12, 0.28] | 0.16 (16/100) [0.09, 0.23] | 1.00 (100/100) [1.0, 1.0] | 1.00 (100/100) [1.0, 1.0] |
+   | TypeAcc | 0.20 (20/100) | 0.21 (21/100) | 1.00 (100/100) | 1.00 (100/100) |
+   | StepAcc |  | 0.35 (28/80) | 1.00 (80/80) | 1.00 (80/80) |
+   | ParamMAE |  | 4.7368421052631575 (n=19) | 0.2 (n=80) | 0.0 (n=80) |
+   | FalseAlarm | 0/20 = 0.0 | 18/20 = 0.9 | 0/20 = 0.0 | 0/20 = 0.0 |
+   | InspectCost mean/median/p25/p75 |  | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 5.74 / 8.0 / 2.0 / 8.0 |
+   | Runtime mean_elapsed_ms |  | 8.106129000516376 | 1551.7631100007566 | 1754.9494759996014 |
+   | UncertainRate |  | 0.0 | 0.0 | 0.0 |
+   | Brier |  | 0.036200368385850175 | 0.06500000000164982 | 0.0 |
+   | ECE |  | 0.0042017241379310455 | 0.030000000087622405 | 0.0 |
+
+   H0 Top3 equals H0 Top1 because that null returns one candidate. Full confusion, rows and columns H0, MASK_SHIFT, OVERETCH, UNDERDEPOSIT, PARTICLE_BLOCK, is diagonal 20. B1's confusion is the same diagonal. B0's confusion counts are `[[2, 2, 6, 6, 4], [2, 4, 6, 3, 5], [1, 1, 8, 5, 5], [2, 3, 5, 2, 8], [2, 6, 4, 3, 5]]`.
+
+   Paired mean of left minus right, n=100, same bootstrap:
+   Full−B0 Top1 0.96 [0.91, 0.99], Top3 0.84 [0.77, 0.91];
+   Full−B1 Top1 0.16 [0.09, 0.24], Top3 0.0 [0.0, 0.0];
+   B1−B0 Top1 0.80 [0.72, 0.88], Top3 0.84 [0.77, 0.91];
+   Full−H0 Top1 0.80 [0.72, 0.88], Top3 0.80 [0.72, 0.88];
+   B1−H0 Top1 0.64 [0.54, 0.74], Top3 0.80 [0.72, 0.88];
+   B0−H0 Top1 -0.16 [-0.25, -0.08], Top3 -0.04 [-0.13, 0.04].
+
+   E01 on this split: the always-no-fault null is 0.20, the prior draw is below that null, the image baseline carries most of the Top1 gain, and the height probes plus active checks close the remaining 16 parameter misses. Full mean elapsed time is 1.75 s, inside the 15 s per-case target. `TEST-20000` printed `Full=hit B0=miss B1=hit`.
+
+   Error analysis: Full has no Top-1 miss and no false alarm. No case failed to generate or score. B1's 16 Top-1 misses are TEST-20013, 20018, 20028, 20043, 20048, 20058, 20063, 20078 (UNDERDEPOSIT) and TEST-20014, 20019, 20029, 20049, 20069, 20084, 20089, 20099 (PARTICLE_BLOCK). On every one of them the type and the step match, `param_abs_error` is 1.0, `top3_hit` is true, and status is `ok`. Those 16 errors are the whole of B1's ParamMAE: 16/80 = 0.2. B0's four Top-1 hits are TEST-20027 and TEST-20047 (OVERETCH) and TEST-20085 and TEST-20090 (NO_FAULT). B0 false-alarms 18 of 20 no-fault cases.
+
+   A retuned copy of the TEST config with `max_simulations: 1` exited 2 with `TEST seeds 20000-20099 are not run by this evaluator` and did not create the output directory.
+
+5. **Deviations from the blueprint:** H0 in E01 is scored here as the always-no-fault null taken from the case label. It does not call `simulate`. B0, B1, and Full are the runners T18 already used. The generator still stores `requires_validation` on every case, so this ticket does not invent identifiable or nonidentifiable labels and does not draw an interval for that empty subset. No temperature was fit. `diagnose` still reads the code constants. `prepare_test_run` refuses the run if `configs/frozen_v1.yaml` drifts from those constants. `data/results/` stays gitignored, so the 100-case report is on disk and the numbers above are the committed record. Golden digests were not changed. The frozen parameters, thresholds, and diagnoser were not edited after this run.
+
+Real output:
+
+```text
+$ pytest -q -p no:cacheprovider
+696 passed in 272.27s (0:04:32)
+
+$ ruff check .
+All checks passed!
+
+$ ruff format --check .
+83 files already formatted
+
+positive TEST-20000 Full=hit B0=miss B1=hit
+positive decision TEST n_total=100 Full Top1=1.0 Go
+negative retuned_benchmark 2 TEST seeds 20000-20099 are not run by this evaluator out_exists False
+```

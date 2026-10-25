@@ -1,6 +1,6 @@
-# Frozen parameters for the T23 TEST run.
-# T23 should pass this file to `benchmark --config`. Do not retune it from
-# TEST seeds 20000-20099. This ticket does not run those seeds.
+# Frozen parameters for the one-time T23 TEST run.
+# configs/bench_test.yaml points here. Do not retune these values from
+# TEST seeds 20000-20099.
 #
 # VAL evidence these values were accepted on is T18, seeds 10000-10099,
 # Full Top1 1.0, commit bb91d7e9f35efe79c1581447e9a223b372780aca (the parent
@@ -9,7 +9,7 @@
 schema_version: "1.0"
 profile: test
 seeds:
-  start: 20000 # spec 7.4 TEST range; refused until T23
+  start: 20000 # spec 7.4 TEST range
   end: 20099
 difficulty: standard # configs/standard.yaml, the profile VAL used
 max_simulations: 300 # spec 8.1 and configs/bench_val.yaml

@@ -341,8 +341,18 @@ def test_benchmark_matches_the_library_on_a_small_dev_config(
     assert "overwrite" in capsys.readouterr().err
     assert (cli_out / "report.json").read_bytes() == before
 
+    tampered = tmp_path / "bench_test_open.yaml"
+    tampered.write_text(
+        TEST_CONFIG.read_text(encoding="utf-8").replace(
+            "max_simulations: 300",
+            "max_simulations: 1",
+            1,
+        ),
+        encoding="utf-8",
+    )
     refused = tmp_path / "test-split"
-    assert main(["benchmark", "--config", str(TEST_CONFIG), "--out", str(refused)]) == 2
+    assert main(["benchmark", "--config", str(tampered), "--out", str(refused)]) == 2
+    assert "TEST seeds 20000-20099" in capsys.readouterr().err
     assert not refused.exists()
 
 

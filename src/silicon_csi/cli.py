@@ -148,7 +148,7 @@ def build_parser() -> argparse.ArgumentParser:
     replay_cmd.add_argument("--overwrite", action="store_true")
     benchmark_cmd = subparsers.add_parser(
         "benchmark",
-        help="Score Full, B0, and B1 on a DEV or VAL config. TEST is refused.",
+        help="Score H0, B0, B1, and Full. TEST runs only from the frozen config.",
     )
     benchmark_cmd.add_argument("--config", type=Path, required=True)
     benchmark_cmd.add_argument("--out", type=Path, required=True)
@@ -293,7 +293,11 @@ def _benchmark_command(args: argparse.Namespace) -> int:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 5
     full = summary["by_method"]["Full"]["Top1"]["rate"]
-    print(f"{summary['split']} n_total={summary['n_total']} Full Top1={full}")
+    message = f"{summary['split']} n_total={summary['n_total']} Full Top1={full}"
+    decision = summary.get("go_no_go")
+    if isinstance(decision, str):
+        message = f"{message} {decision}"
+    print(message)
     return 0
 
 

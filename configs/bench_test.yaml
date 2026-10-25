@@ -6,3 +6,4 @@ seeds:
 difficulty: standard
 max_simulations: 300
 freeze_after_run: true
+frozen_parameters: configs/frozen_v1.yaml
