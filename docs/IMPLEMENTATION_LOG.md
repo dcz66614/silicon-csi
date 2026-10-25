@@ -2038,3 +2038,16 @@ negative missing_recipe 2 recipe file not found out_exists False
 negative bad_seed 2 seed must be a DEV seed from 0 to 199
 negative test_benchmark 2 TEST seeds 20000-20099 are not run by this evaluator out_exists False
 ```
+
+## Known limitation (T21 review, orchestrator note, 2026-10-25)
+
+Copilot's T21 review flagged that `benchmark --config` on a VAL config
+writes VAL case ids (`VAL-<seed>`), the selected seeds, and per-case true
+category / identifiability fields into stdout, `report.md`,
+`events.jsonl` and `cases.csv`. This is the same independent-scorer
+output already noted for T18: it is written by the benchmark command after
+grading, the VAL seed range is fixed publicly in spec 7.4, diagnostics never
+read `data/results`, and TEST is refused by this evaluator. Judged
+non-blocking under the project's truth-isolation scope. If benchmark reports
+are ever shared, strip the per-case truth fields and seeds and keep only the
+aggregate counts of spec 11.5.
