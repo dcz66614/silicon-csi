@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.stats import binomtest
 
 from silicon_csi.evaluation.confidence import (
     BOOTSTRAP_DRAWS,
     BOOTSTRAP_SEED,
+    binomial_ci,
     brier_score,
     expected_calibration_error,
     mean_ci,
@@ -69,6 +71,57 @@ def test_paired_difference_uses_one_resample() -> None:
     low, high = np.quantile(difference[indices].mean(axis=1), [0.025, 0.975])
     assert first["low"] == pytest.approx(float(low))
     assert first["high"] == pytest.approx(float(high))
+
+
+def test_binomial_intervals_match_wilson_and_clopper_pearson() -> None:
+    interval = binomial_ci(84, 100)
+    wilson = binomtest(84, 100).proportion_ci(confidence_level=0.95, method="wilson")
+    exact = binomtest(84, 100).proportion_ci(confidence_level=0.95, method="exact")
+    assert interval["wilson"]["low"] == pytest.approx(wilson.low)
+    assert interval["wilson"]["high"] == pytest.approx(wilson.high)
+    assert interval["clopper_pearson"]["low"] == pytest.approx(exact.low)
+    assert interval["clopper_pearson"]["high"] == pytest.approx(exact.high)
+    assert interval["wilson"]["low"] <= 0.84 <= interval["wilson"]["high"]
+    assert interval["clopper_pearson"]["low"] <= 0.84 <= interval["clopper_pearson"]["high"]
+    assert interval["confidence"] == 0.95
+
+
+def test_all_successes_are_not_a_point_interval_at_one() -> None:
+    interval = binomial_ci(100, 100)
+    assert interval["wilson"]["high"] == pytest.approx(1.0)
+    assert interval["clopper_pearson"]["high"] == pytest.approx(1.0)
+    assert interval["wilson"]["low"] < 1.0
+    assert interval["clopper_pearson"]["low"] < 1.0
+    assert interval["wilson"]["low"] == pytest.approx(interval["clopper_pearson"]["low"], abs=0.01)
+
+    none = binomial_ci(0, 20)
+    assert none["wilson"]["low"] == pytest.approx(0.0)
+    assert none["clopper_pearson"]["low"] == pytest.approx(0.0)
+    assert none["wilson"]["high"] > 0.0
+    assert none["clopper_pearson"]["high"] > 0.0
+
+
+def test_empty_binomial_sample_has_no_interval() -> None:
+    empty = binomial_ci(0, 0)
+    assert empty["wilson"]["low"] is None
+    assert empty["wilson"]["high"] is None
+    assert empty["clopper_pearson"]["low"] is None
+    assert empty["clopper_pearson"]["high"] is None
+
+
+def test_binomial_ci_rejects_bad_counts() -> None:
+    with pytest.raises(ValueError):
+        binomial_ci(True, 1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        binomial_ci(-1, 10)
+    with pytest.raises(ValueError):
+        binomial_ci(3, 2)
+    with pytest.raises(ValueError):
+        binomial_ci(1, 0)
+    wider = binomial_ci(50, 100, confidence=0.99)
+    narrower = binomial_ci(50, 100, confidence=0.9)
+    assert wider["wilson"]["low"] < narrower["wilson"]["low"]
+    assert wider["clopper_pearson"]["low"] < narrower["clopper_pearson"]["low"]
 
 
 def test_brier_and_ece_on_a_hand_built_sample() -> None:

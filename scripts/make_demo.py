@@ -1,4 +1,4 @@
-"""Generate the 90-second demo GIF and the annotated screenshots.
+"""Generate the 90-second demo GIF and the demo images.
 
 Section 15.2 of the engineering blueprint:
 
@@ -10,8 +10,11 @@ Section 15.2 of the engineering blueprint:
 - 75-90s: Scorer reveal, then the frozen TEST report.
 
 Every ranking, probe reading, cost, credit balance, diagnosis, and revealed
-truth is taken from this run. TEST figures and gate lines are taken from
-``data/results/test_report/report.json``.
+truth is taken from this run. TEST figures and gate lines are taken from the
+committed redacted summary ``docs/results/test_v2.json``.
+
+The GIF and PNG files are demo images built from real run data. They are
+not Streamlit captures.
 """
 
 from __future__ import annotations
@@ -45,7 +48,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ASSETS_DIR = PROJECT_ROOT / "assets"
 DEMO_IMAGES_DIR = ASSETS_DIR / "demo_images"
 GIF_PATH = ASSETS_DIR / "demo.gif"
-TEST_REPORT_PATH = PROJECT_ROOT / "data" / "results" / "test_report" / "report.json"
+TEST_REPORT_PATH = PROJECT_ROOT / "docs" / "results" / "test_v2.json"
 
 # Blueprint section 11.4 runtime target. It is not a measured result.
 RUNTIME_TARGET_S = 15.0
@@ -286,20 +289,18 @@ def _gate_lines(report: dict[str, Any]) -> list[str]:
 
 
 def _failure_lines(report: dict[str, Any]) -> list[str]:
-    full_misses = report.get("full_top1_misses") or []
-    lines = [f"Full top-1 misses listed in the report: {len(full_misses)}"]
-    for case in report["cases"]:
-        row = case["methods"]["B1"]
-        if row["top1_hit"]:
-            continue
-        lines.append(
-            f"B1 miss {case['case_id']} category {case['category']} "
-            f"predicted {row['top1_fault_type']} "
-            f"param_abs_error {row['param_abs_error']}"
-        )
-        return lines
-    lines.append("B1 top-1 misses in the report: 0")
-    return lines
+    """Miss counts from the redacted summary. It has no per-case truth."""
+
+    if "full_top1_miss_count" in report:
+        full_misses = int(report["full_top1_miss_count"])
+    else:
+        full_misses = len(report.get("full_top1_misses") or [])
+    b1 = report["by_method"]["B1"]["Top1"]
+    b1_misses = int(b1["n"]) - int(b1["hits"])
+    return [
+        f"Full top-1 misses listed in the report: {full_misses}",
+        f"B1 top-1 misses in the report: {b1_misses}",
+    ]
 
 
 def _load_test_report() -> dict[str, Any]:
@@ -705,7 +706,7 @@ def make_demo() -> list[Path]:
         path = DEMO_IMAGES_DIR / name
         image.save(path)
         saved.append(path)
-        print(f"Saved screenshot: {path}")
+        print(f"Saved demo image built from real run data: {path}")
 
     frames, durations = _gif_frames(run, recipe, stills)
     frames[0].save(

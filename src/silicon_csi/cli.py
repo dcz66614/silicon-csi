@@ -665,6 +665,14 @@ def _write_inspection(
     )
 
 
+def _format_bounds(block: Mapping[str, object]) -> str:
+    low = block.get("low")
+    high = block.get("high")
+    if not isinstance(low, (int, float)) or not isinstance(high, (int, float)):
+        return "not defined"
+    return f"[{float(low):.4f}, {float(high):.4f}]"
+
+
 def _write_benchmark_sidecar(
     out_dir: Path,
     summary: Mapping[str, object],
@@ -677,6 +685,10 @@ def _write_benchmark_sidecar(
             f"n_total: {summary['n_total']}",
             f"Full Top1 hits: {full['hits']}",
             f"Full Top1 rate: {full['rate']}",
+            f"Full Top1 bootstrap 95%: {_format_bounds(full)}",
+            f"Full Top1 Wilson 95%: {_format_bounds(full['wilson'])}",
+            f"Full Top1 Clopper-Pearson 95%: {_format_bounds(full['clopper_pearson'])}",
+            "A bootstrap interval of [1.00, 1.00] does not mean the true accuracy is 100%.",
             f"commit: {summary['commit']}",
             f"seeds: {summary['seeds']}",
         )

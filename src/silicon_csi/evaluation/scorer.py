@@ -38,6 +38,7 @@ from silicon_csi.evaluation.benchmark import (
 from silicon_csi.evaluation.confidence import (
     BOOTSTRAP_DRAWS,
     BOOTSTRAP_SEED,
+    binomial_ci,
     brier_score,
     expected_calibration_error,
     mean_ci,
@@ -438,7 +439,7 @@ def failed_case_row(case_id: str, seed: int, category: str, exc: Exception) -> d
 
 
 def summarize_val(cases: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Aggregate VAL case rows. Intervals use the section 11.5 bootstrap."""
+    """Aggregate VAL case rows. Hit rates carry bootstrap and binomial intervals."""
 
     rows = [dict(case) for case in cases]
     identifiable = [case for case in rows if case.get("identifiability_tag") == "identifiable"]
@@ -536,6 +537,7 @@ def _hit_metric(grades: Sequence[Mapping[str, Any]], key: str) -> dict[str, Any]
     interval = mean_ci(indicators)
     hits = int(sum(indicators))
     n = len(indicators)
+    binomial = binomial_ci(hits, n)
     return {
         "hits": hits,
         "n": n,
@@ -545,6 +547,8 @@ def _hit_metric(grades: Sequence[Mapping[str, Any]], key: str) -> dict[str, Any]
         "sufficient": interval["sufficient"],
         "B": interval["B"],
         "seed": interval["seed"],
+        "wilson": binomial["wilson"],
+        "clopper_pearson": binomial["clopper_pearson"],
     }
 
 

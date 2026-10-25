@@ -36,9 +36,9 @@ result = simulate(recipe, config=None, overrides=None)
 ```python
 snapshot = result.snapshots[i]
 snapshot.step_index  # int (0 to N)
-snapshot.step_id     # str | None ("S00" to "S07", or None for initial state)
-snapshot.grid        # np.ndarray, shape (height, width), uint8, read-only
-snapshot.digest      # "sha256:<lowercase_hex>"
+snapshot.step_id  # str | None ("S00" to "S07", or None for initial state)
+snapshot.grid  # np.ndarray, shape (height, width), uint8, read-only
+snapshot.digest  # "sha256:<lowercase_hex>"
 ```
 
 - Modifying `snapshot.grid` raises `ValueError: assignment destination is read-only`.
@@ -259,7 +259,7 @@ summary = run_benchmark(
 
 - Scores `Full`, `B0`, and `B1` on the split named by the config. A TEST run also records the H0 null, which predicts no fault and does not simulate.
 - Computes metrics per scored method: Top1, Top3, TypeAcc, StepAcc, ParamMAE, FalseAlarm, InspectCost, Runtime (`mean_elapsed_ms`), Brier score, ECE.
-- Computes paired differences and 1000-sample bootstrap 95% confidence intervals.
+- Computes paired differences and 1000-sample bootstrap 95% confidence intervals. Top-1 and Top-3 hit counts also carry Wilson and exact Clopper-Pearson 95% intervals. A bootstrap interval of [1.00, 1.00] does not mean the true accuracy is 100%.
 - Generates `report.json`, `report.md`, `cases.csv`, and `events.jsonl`.
 
 ---

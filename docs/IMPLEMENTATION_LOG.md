@@ -2257,6 +2257,8 @@ Section 7.4 says the frozen TEST seeds run once, and a retune needs a new unused
 
 ## P5 / T24 / 2026-10-25
 
+Note: the deviations line in this entry says NONE, and the entry treats the launchers and the 90-second demo as already verified. Those claims were corrected by the later entry "P5 / T24 fix / 2026-10-25". Use that entry for the demo, the launcher, and the deviations.
+
 ### Five pieces of evidence
 
 1. **Changed files and module reasons:**
@@ -2308,7 +2310,7 @@ Section 7.4 says the frozen TEST seeds run once, and a retune needs a new unused
 
 Review of `a87d7f9` found that the demo slides, several documented figures, the API examples, and `scripts/launch_windows.cmd` did not match the code. This entry records the correction. Earlier measurements in this log stay as written, including the TEST v1 sentence that Full mean elapsed time is 1.75 s.
 
-`scripts/make_demo.py` generates CASE-001, diagnoses it, requests one probe, diagnoses again, replays the top candidate, and grades the result. TEST rows and gate lines are read from `data/results/test_report/report.json`. `scripts/capture_demo.py` calls that generator. Playwright is not installed, so the frames are rendered from the run rather than captured from Streamlit. The saved GIF has 13 frames at 1000×650. Stored delays add to 90.0 s: 0–10 s home, 10–25 s one frame per recipe step, 25–40 s comparison, 40–55 s diagnosis, 55–75 s counterfactual, 75–90 s reveal and the TEST table.
+`scripts/make_demo.py` generates CASE-001, diagnoses it, requests one probe, diagnoses again, replays the top candidate, and grades the result. TEST rows and gate lines were read from `data/results/test_report/report.json` when this entry was written. `scripts/capture_demo.py` calls that generator. Playwright is not installed. The frames are demo images built from real run data, not Streamlit captures. The saved GIF has 13 frames at 1000×650. Stored delays add to 90.0 s: 0–10 s home, 10–25 s one frame per recipe step, 25–40 s comparison, 40–55 s diagnosis, 55–75 s counterfactual, 75–90 s reveal and the TEST table.
 
 CASE-001 from that run, seed 1. The ranking before the probe is not ambiguous. Rank 1 is MASK_SHIFT S03 `{"mask_shift": 6}`, loss 413.711, weight 100%. Rank 2 is mask_shift 5, loss 445.380, weight 0%. Rank 3 is mask_shift 4, loss 466.492, weight 0%. The diagnoser suggested no probe. The script then requested HEIGHT_PROBE at the recipe PATTERN opening, x=48. ObservationService returned value 55, cost 1, remaining 7. After that probe the top candidate is unchanged, loss 418.211, weight 100%. Ranks 2 and 3 have losses 449.880 and 470.992. Counterfactual fit loss is 414.640, nominal fit loss is 594.096, target error before repair is 0.011719 (144 cells), after repair is 0 (0 cells), delta_error is 0.011719, and root_cause_supported is True. `grade` reports top1_hit True and top3_hit True. The revealed truth is MASK_SHIFT S03 `{"mask_shift": 6}`.
 
@@ -2321,3 +2323,35 @@ The `LICENSE` file is unchanged. It is still the all-rights-reserved placeholder
 ## T24 licence / 2026-10-25
 
 The licence open decision is resolved: the project owner chose MIT. `LICENSE` now contains the standard MIT License text with the copyright line `Copyright (c) 2026 Chengze Du`. `pyproject.toml` declares `license = "MIT"`, and `README.md` shows the MIT licence badge and Project License bullet. No code, tests, or data were changed.
+
+## Tfinal / release fixes / 2026-10-25
+
+The final audit's release gaps are closed here. Diagnosis code and `configs/frozen_v1.yaml` were not edited. TEST was not rerun. The local `data/results/` reports were not rewritten.
+
+1. **Changed files and reasons:**
+   - `scripts/export_redacted_results.py` reads `data/results/test_report/report.json`, `data/results/test_report_v1/report.json`, and `data/results/val_report/report.json`. It writes `docs/results/test_v2.json`, `docs/results/test_v1.json`, and `docs/results/val.json`. Per-case rows, the seed list, and per-case category, true type, and identifiability tag are omitted. `docs/results/README.md` says how to regenerate those files.
+   - `scripts/make_demo.py` reads `docs/results/test_v2.json` for the benchmark slide, so a clean clone can rebuild the demo without `data/results/`.
+   - `src/silicon_csi/evaluation/confidence.py` adds `binomial_ci`. `scorer.py` and `benchmark.py` store Wilson and exact Clopper-Pearson 95% intervals beside the bootstrap interval on Top-1 and Top-3 hit counts. The benchmark `report.md` states that a bootstrap interval of [1.00, 1.00] does not mean the true accuracy is 100%.
+   - `README.md` and `docs/BENCHMARK_PROTOCOL.md` state that TEST v1 had already been seen and TEST v2 reused seeds 20000–20099, so TEST v2 is not a blind test, and that 100/100 holds only inside the synthetic distribution of MASK_SHIFT, OVERETCH, UNDERDEPOSIT, and PARTICLE_BLOCK.
+   - Demo captions in `README.md`, `scripts/make_demo.py`, `scripts/capture_demo.py`, and `docs/results/README.md` call the GIF and PNGs demo images built from real run data. Playwright is not installed, so no Streamlit window was captured.
+   - `pyproject.toml` requires `setuptools>=77`. `.github/workflows/tests.yml` runs `ruff format --check .`. `docs/API_CONTRACTS.md` was formatted so that check passes.
+   - `docs/ARCHITECTURE.md` points the truth-firewall test at `tests/integration/test_truth_firewall.py`, replaces the missing `probes.py` reference with `inspection.py` and `cases/observation.py`, and places `enumerate_hypotheses` on `hypotheses.py`. `docs/USER_GUIDE.md` uses the same test path and notes that `inspect` after `generate` needs `--overwrite`.
+   - The original T24 entry now points at the T24 fix entry.
+
+2. **Commands:**
+
+   ```powershell
+   $env:PYTHONPATH = "$PWD\src"
+   python scripts/export_redacted_results.py
+   python -m pytest -q
+   python -m ruff check .
+   python -m ruff format --check .
+   ```
+
+   `python` in that run was `C:\Users\Du200\Projects\silicon-csi\.venv\Scripts\python.exe`.
+
+3. **Real test and quality results:** `ruff check .` printed `All checks passed!`. `ruff format --check .` printed `88 files already formatted`. `pytest -q` printed `710 passed, 1 warning in 198.90s`. The warning is Pytest's cache directory access denial.
+
+4. **Positive and negative concrete results:** The three redacted JSON files are committed. TEST v2 Full Top-1 remains 100/100 with bootstrap [1.00, 1.00]. From those counts, the Wilson 95% interval is [0.9630, 1.0000] and the Clopper-Pearson 95% interval is [0.9638, 1.0000]. `make_demo` loads `docs/results/test_v2.json` and prints Full top-1 misses 0 and B1 top-1 misses 16. A synthetic redaction test drops a case row whose id embeds a seed. Playwright import is absent, so the capture script does not take a window shot.
+
+5. **Deviations from the blueprint:** The GIF and PNGs were not replaced. They are still the rendered frames from the earlier CASE-001 run. `events.jsonl` is still one summary line per local run. This ticket did not add a per-case event log and did not rerun the benchmarks. `data/results/` stays gitignored.

@@ -294,6 +294,12 @@ def test_summary_metrics_and_bootstrap_are_fixed() -> None:
     assert full["Top1"]["B"] == 1000
     assert full["Top1"]["sufficient"] is True
     assert full["Top1"]["low"] <= full["Top1"]["rate"] <= full["Top1"]["high"]
+    assert full["Top1"]["wilson"]["low"] <= full["Top1"]["rate"] <= full["Top1"]["wilson"]["high"]
+    assert (
+        full["Top1"]["clopper_pearson"]["low"]
+        <= full["Top1"]["rate"]
+        <= full["Top1"]["clopper_pearson"]["high"]
+    )
     assert full["Top3"]["hits"] == 2
     assert full["Top3"]["rate"] == pytest.approx(0.4)
     assert full["TypeAcc"]["rate"] == pytest.approx(0.4)

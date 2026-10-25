@@ -1,8 +1,7 @@
-"""Build the demo GIF and screenshots.
+"""Build the demo GIF and demo images from a real CASE-001 run.
 
-A Streamlit screen capture needs a browser-automation library, and this
-project does not depend on one. The frames are rendered from a real CASE-001
-run: generate, diagnose, probe, replay, score, and the frozen TEST report.
+The frames are demo images built from real run data. They are not Streamlit
+captures. Playwright is not used.
 """
 
 from __future__ import annotations
@@ -28,11 +27,10 @@ def _browser_capture_available() -> bool:
 
 
 def main() -> int:
-    """Write assets/demo.gif and assets/demo_images."""
+    """Write assets/demo.gif and assets/demo_images from the real run."""
+    print("Demo images built from real run data. Not Streamlit captures.")
     if _browser_capture_available():
-        print("Playwright is installed, but this script renders the real run.")
-    else:
-        print("No Playwright install. Rendering frames from the CASE-001 run.")
+        print("Playwright is installed. This script does not capture the Streamlit window.")
     artifacts = make_demo()
     print(f"Wrote {len(artifacts)} demo artifacts:")
     for path in artifacts:

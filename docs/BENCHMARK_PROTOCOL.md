@@ -52,7 +52,8 @@ All parameters were frozen at ticket T22 following the completion of VAL benchma
 - **Inspection Cost:** Mean, median, and quartiles of inspection credits consumed.
 - **Runtime:** Mean simulation and ranking elapsed time in milliseconds per case.
 - **Calibration:** Brier score and Expected Calibration Error (ECE).
-- **Bootstrap 95% Confidence Intervals:** $B = 1000$ case-level bootstrap resamples with fixed seed `20261023`.
+- **Bootstrap 95% Confidence Intervals:** $B = 1000$ case-level bootstrap resamples with fixed seed `20261023`. A bootstrap interval of [1.00, 1.00] does not mean the true accuracy is 100%.
+- **Binomial 95% Intervals:** Wilson and exact Clopper-Pearson intervals computed from the same hit counts. They are reported beside the bootstrap intervals. Paired differences stay on the case bootstrap.
 
 ---
 
@@ -60,10 +61,13 @@ All parameters were frozen at ticket T22 following the completion of VAL benchma
 
 ### 3.1 Disclosure of TEST v1 and TEST v2 Executions
 
-In strict adherence to engineering honesty (Blueprint Section 12.3 and 15.3):
-- **TEST v1** was executed once on 2026-10-25 at commit `a6bad30a...` before case-ID anonymization and identifiability tagging were implemented. Its complete results and artifacts are preserved untouched in `data/results/test_report_v1/`.
+**TEST v2 is not a blind test.** TEST v1 had already been seen, and TEST v2 reused the same seeds (20000–20099). No diagnoser parameter was changed between the two runs. Matching Top-1 counts are not a second unseen trial.
+
+**Scope of 100/100.** Full Top-1 is 100/100 only inside the synthetic distribution of the four known fault families (MASK_SHIFT, OVERETCH, UNDERDEPOSIT, PARTICLE_BLOCK). It is not a measurement of real wafers or of unseen fault families.
+
+- **TEST v1** was executed once on 2026-10-25 at commit `a6bad30a...` before case-ID anonymization and identifiability tagging were implemented. The full local artifacts remain in `data/results/test_report_v1/` and are not committed. The redacted summary is `docs/results/test_v1.json`.
 - Following T23 code review, the generator was updated to write opaque IDs (`TEST-001` .. `TEST-100`) and forward-compute `identifiability_tag` (`identifiable` vs `nonidentifiable`). No diagnoser logic, thresholds, priors, or frozen parameters were modified.
-- **TEST v2** was then executed on 2026-10-25 at commit `6e301a75...` on the same 100 seeds. Both results are reported below.
+- **TEST v2** was then executed on 2026-10-25 at commit `6e301a75...` on the same 100 seeds. The full local artifacts remain in `data/results/test_report/` and are not committed. The redacted summary is `docs/results/test_v2.json`. VAL at the same commit is `docs/results/val.json`.
 
 ### 3.2 Main Performance Table (TEST v2, n=100)
 
@@ -82,7 +86,18 @@ Runtime Environment: AMD64, 13th Gen Intel Core i7-13650HX (20 logical cores), W
 | **Brier Score** | N/A | 0.0362 | 0.0650 | **0.0000** |
 | **ECE** | N/A | 0.0042 | 0.0300 | **0.0000** |
 
-*Note on TEST v1 comparison:* TEST v1 recorded identical Top-1 / Top-3 accuracies across all methods (Full Top1 = 1.00, B1 = 0.84, B0 = 0.04, H0 = 0.20). In v1, `identifiable_subset` had $n=0$ because identifiability tagging defaulted to `requires_validation`. In v2, forward identifiability tagged 74 cases as `identifiable` and 26 as `nonidentifiable`, on which Full achieved 74/74 (1.00 [1.00, 1.00]) and 26/26 (1.00 [1.00, 1.00]) respectively.
+The bracketed intervals above are bootstrap percentiles. Wilson and exact Clopper-Pearson 95% intervals from the same counts:
+
+| Method | Top-1 Wilson | Top-1 Clopper-Pearson | Top-3 Wilson | Top-3 Clopper-Pearson |
+| --- | --- | --- | --- | --- |
+| **Full** | [0.9630, 1.0000] | [0.9638, 1.0000] | [0.9630, 1.0000] | [0.9638, 1.0000] |
+| **B1** | [0.7558, 0.8990] | [0.7532, 0.9057] | [0.9630, 1.0000] | [0.9638, 1.0000] |
+| **B0** | [0.0157, 0.0984] | [0.0110, 0.0993] | [0.1010, 0.2442] | [0.0943, 0.2468] |
+| **H0** | [0.1334, 0.2888] | [0.1267, 0.2918] | [0.1334, 0.2888] | [0.1267, 0.2918] |
+
+A bootstrap interval of [1.00, 1.00] does not mean the true accuracy is 100%. Every resample of an all-correct sample is also all correct, so the percentile interval collapses to a point. The Wilson lower bound for 100/100 is 0.9630 and the Clopper-Pearson lower bound is 0.9638.
+
+*Note on TEST v1 comparison:* TEST v1 recorded the same Top-1 / Top-3 hit counts (Full 100/100, B1 84/100, B0 4/100, H0 20/100), so the binomial intervals above are the same. In v1, `identifiable_subset` had $n=0$ because identifiability tagging defaulted to `requires_validation`. In v2, forward identifiability tagged 74 cases as `identifiable` and 26 as `nonidentifiable`. Full was correct on 74/74 and 26/26. Those bootstrap intervals are both [1.00, 1.00]. The 74/74 Wilson interval is [0.9507, 1.0000] and the Clopper-Pearson interval is [0.9514, 1.0000]. The 26/26 Wilson interval is [0.8713, 1.0000] and the Clopper-Pearson interval is [0.8677, 1.0000].
 
 ### 3.3 Paired Difference Statistics (Left minus Right, n=100, 1000 Bootstrap CIs)
 

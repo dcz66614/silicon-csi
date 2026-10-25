@@ -44,7 +44,7 @@ from silicon_csi.diagnostics.infer import (
     diagnose,
 )
 from silicon_csi.evaluation.baselines import image_only_baseline, random_baseline
-from silicon_csi.evaluation.confidence import mean_ci, paired_difference_ci
+from silicon_csi.evaluation.confidence import binomial_ci, mean_ci, paired_difference_ci
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_RECIPE_PATH = PROJECT_ROOT / "recipes" / "via_basic_v1.json"
@@ -722,6 +722,7 @@ def _indicator_metric(indicators: Sequence[float]) -> dict[str, Any]:
     interval = mean_ci(indicators)
     hits = int(sum(indicators))
     n = len(indicators)
+    binomial = binomial_ci(hits, n)
     return {
         "hits": hits,
         "n": n,
@@ -731,6 +732,8 @@ def _indicator_metric(indicators: Sequence[float]) -> dict[str, Any]:
         "sufficient": interval["sufficient"],
         "B": interval["B"],
         "seed": interval["seed"],
+        "wilson": binomial["wilson"],
+        "clopper_pearson": binomial["clopper_pearson"],
     }
 
 

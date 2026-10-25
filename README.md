@@ -3,7 +3,7 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/status-Release%20Candidate%20v0.1.0--rc1-success.svg)](docs/IMPLEMENTATION_LOG.md)
-[![Tests](https://img.shields.io/badge/tests-704%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-710%20passed-brightgreen.svg)](tests/)
 
 > **SIMULATED DATA / NOT A REAL MICROGRAPH**  
 > Silicon CSI is a local, CPU-only teaching and research laboratory for simulated semiconductor process forensics. It does not predict real wafer yield, nanometre-scale physics, or industrial manufacturability. All micrographs, profilometry scans, and defect cases are synthetic.
@@ -25,11 +25,11 @@ In semiconductor manufacturing, final electrical or structural defects are often
 
 ## Demo Walkthrough
 
-An animated walkthrough illustrating the complete 90-second failure analysis workflow (case selection, process timeline, anomaly comparison, active inspection probing, counterfactual repair, and ground-truth reveal) is recorded below:
+The animation and the stills are demo images built from real run data. `scripts/make_demo.py` renders them from a CASE-001 run and the committed TEST summary in `docs/results/test_v2.json`. They are not Streamlit captures.
 
 ![Silicon CSI Demo](assets/demo.gif)
 
-Individual high-resolution annotated screenshots are available in [`assets/demo_images/`](assets/demo_images/):
+Individual stills, also demo images built from real run data, are in [`assets/demo_images/`](assets/demo_images/):
 - `01_home_screen.png`: Local workbench, case index, and offline verification banner.
 - `02_fabrication_timeline.png`: Step-by-step nominal process evolution (S00 INIT through S07 CMP).
 - `03_target_vs_observation.png`: Side-by-side comparison of golden target vs noisy observed defect.
@@ -41,7 +41,11 @@ Individual high-resolution annotated screenshots are available in [`assets/demo_
 
 ## Benchmark Results (Frozen 100-Case TEST Split)
 
-All diagnostic algorithms and frozen parameters (`configs/frozen_v1.yaml`) were locked prior to testing. On the frozen 100-case TEST benchmark (seeds 20000–20099), Silicon CSI passed all blueprint acceptance gates:
+**TEST v2 is not a blind test.** TEST v1 had already been seen, and TEST v2 reused the same seeds (20000–20099). No diagnoser parameter was changed between the two runs.
+
+**Scope of 100/100.** Full Top-1 is 100/100 only inside the synthetic distribution of the four known fault families (MASK_SHIFT, OVERETCH, UNDERDEPOSIT, PARTICLE_BLOCK). It is not a measurement of real wafers or of unseen fault families.
+
+On that frozen synthetic split, Silicon CSI passed the blueprint acceptance gates. The bracketed intervals below are case-bootstrap percentiles (B=1000, seed 20261023). A bootstrap interval of [1.00, 1.00] does not mean the true accuracy is 100%.
 
 | Method | Top-1 Accuracy [95% CI] | Top-3 Accuracy [95% CI] | False Alarm Rate | Mean Runtime |
 | --- | --- | --- | --- | --- |
@@ -50,10 +54,19 @@ All diagnostic algorithms and frozen parameters (`configs/frozen_v1.yaml`) were 
 | **B0 (Random Prior)** | 0.04 (4/100) [0.01, 0.09] | 0.16 (16/100) [0.09, 0.23] | 0.90 (18/20) | 0.675 ms / case |
 | **H0 (Null Predictor)**| 0.20 (20/100) [0.12, 0.28] | 0.20 (20/100) [0.12, 0.28] | 0.00 (0/20) | not recorded |
 
+Wilson and exact Clopper-Pearson 95% intervals from the same hit counts:
+
+| Method | Top-1 Wilson | Top-1 Clopper-Pearson | Top-3 Wilson | Top-3 Clopper-Pearson |
+| --- | --- | --- | --- | --- |
+| **Full** | [0.9630, 1.0000] | [0.9638, 1.0000] | [0.9630, 1.0000] | [0.9638, 1.0000] |
+| **B1** | [0.7558, 0.8990] | [0.7532, 0.9057] | [0.9630, 1.0000] | [0.9638, 1.0000] |
+| **B0** | [0.0157, 0.0984] | [0.0110, 0.0993] | [0.1010, 0.2442] | [0.0943, 0.2468] |
+| **H0** | [0.1334, 0.2888] | [0.1267, 0.2918] | [0.1334, 0.2888] | [0.1267, 0.2918] |
+
 *Key Findings:*
-- **Height Metrology Closes Visual Ambiguity:** Baseline B1 misses 16 cases (Top-1 = 0.84) on `UNDERDEPOSIT` and `PARTICLE_BLOCK` where 2D sensor noise obscures 1-cell height variations. The Full system uses active height probes (average cost 5.74 credits) to eliminate all 16 parameter errors, reaching 100% Top-1 accuracy.
+- **Height Metrology Closes Visual Ambiguity:** Baseline B1 misses 16 cases (Top-1 = 0.84) on `UNDERDEPOSIT` and `PARTICLE_BLOCK` where 2D sensor noise obscures 1-cell height variations. The Full system uses active height probes (average cost 5.74 credits) to remove those 16 parameter errors on this synthetic split (Top-1 100/100).
 - **Section 11.4 Acceptance Decision:** The TEST v2 report gates are true: Full Top-1 1.00 is at least 0.65, Full Top-3 1.00 is at least 0.80, and Full Top-1 is above B0 Top-1 0.04. Mean Full runtime is 1.623 s, inside the 15 s target. The report's decision is **Go**.
-- *Disclosure:* Initial TEST v1 and final TEST v2 records are both preserved in `data/results/`. See [`docs/BENCHMARK_PROTOCOL.md`](docs/BENCHMARK_PROTOCOL.md) for complete details.
+- *Disclosure:* Redacted TEST v1, TEST v2, and VAL summaries are in [`docs/results/`](docs/results/). The full local reports, including per-case fields, stay in `data/results/` and are not committed. See [`docs/BENCHMARK_PROTOCOL.md`](docs/BENCHMARK_PROTOCOL.md).
 
 ---
 
@@ -86,6 +99,7 @@ Open `http://localhost:8501` in your browser.
 $env:PYTHONPATH = "$PWD\src"
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m ruff format --check .
 ```
 
 ---
@@ -126,7 +140,7 @@ Comprehensive documentation is provided in [`docs/`](docs/):
 1. **[System Architecture](docs/ARCHITECTURE.md):** Complete component topology, layered responsibilities, data flow, and truth firewall design.
 2. **[API Contracts](docs/API_CONTRACTS.md):** Public Python function signatures, Pydantic schemas, return types, and CLI exit codes.
 3. **[Model Assumptions](docs/MODEL_ASSUMPTIONS.md):** Physical and geometric assumptions, material codes, process primitives, and scientific limitations.
-4. **[Benchmark Protocol](docs/BENCHMARK_PROTOCOL.md):** Partition design, baseline specifications, evaluation metrics, paired bootstrap statistics, and complete TEST v1/v2 results.
+4. **[Benchmark Protocol](docs/BENCHMARK_PROTOCOL.md):** Partition design, baseline specifications, evaluation metrics, paired bootstrap statistics, binomial intervals, and TEST v1/v2 results. Redacted summaries are in [`docs/results/`](docs/results/).
 5. **[User Guide](docs/USER_GUIDE.md):** End-to-end user manual, UI screen descriptions, complete `CASE-001` forensic investigation walkthrough, and FAQ.
 6. **[Source Provenance & License Audit](docs/SOURCE_PROVENANCE.md):** Reference citations (R01–R07, P01–P05, O01–O03), dependency license audit (zero copyleft), and clean-room implementation records.
 7. **[Implementation Log](docs/IMPLEMENTATION_LOG.md):** Detailed chronological engineering record from P0 through P5, proving all invariants, positive/negative tests, and release candidate declaration.
@@ -155,8 +169,9 @@ silicon-csi/
 │   └── ui/                     # Streamlit forensic workbench pages
 ├── tests/                      # 700+ unit, integration, and e2e smoke tests
 ├── scripts/                    # Windows launchers, demo generators, benchmark runners
-├── assets/                     # Demo animated GIF and annotated screenshots
+├── assets/                     # Demo GIF and demo images built from real run data
 ├── docs/                       # Architectural, scientific, and procedural documentation
+│   └── results/                # Redacted TEST v1, TEST v2, and VAL summaries
 └── pyproject.toml              # Build specification, dependencies, and tools
 ```
 

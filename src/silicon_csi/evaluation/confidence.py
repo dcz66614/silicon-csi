@@ -1,16 +1,21 @@
-"""Case-level bootstrap intervals, top-label Brier score, and ECE.
+"""Case-level bootstrap intervals, binomial intervals, Brier score, and ECE.
 
 Bootstrap draws are cases, not pixels. The default is B=1000 and
 seed=20261023. Paired comparisons reuse one resample for every method.
-A group smaller than two cases does not get an interval.
+A group smaller than two cases does not get a bootstrap interval.
+
+Wilson and exact Clopper-Pearson intervals are computed from hit counts.
+A bootstrap interval of [1, 1] does not mean the true accuracy is 100%.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
+from scipy.stats import beta, norm
 
 BOOTSTRAP_DRAWS = 1000
 BOOTSTRAP_SEED = 20261023
@@ -18,6 +23,38 @@ CI_LOW = 0.025
 CI_HIGH = 0.975
 MIN_CASES_FOR_INTERVAL = 2
 ECE_BINS = 10
+BINOMIAL_CONFIDENCE = 0.95
+
+
+def binomial_ci(
+    successes: int,
+    n: int,
+    *,
+    confidence: float = BINOMIAL_CONFIDENCE,
+) -> dict[str, Any]:
+    """Wilson and exact Clopper-Pearson intervals for successes out of n.
+
+    Both intervals use the hit count. A bootstrap interval of [1, 1] does
+    not mean the true accuracy is 100%.
+    """
+
+    _check_binomial(successes, n, confidence)
+    if n == 0:
+        empty = {"low": None, "high": None, "confidence": confidence}
+        return {
+            "successes": successes,
+            "n": n,
+            "confidence": confidence,
+            "wilson": dict(empty),
+            "clopper_pearson": dict(empty),
+        }
+    return {
+        "successes": successes,
+        "n": n,
+        "confidence": confidence,
+        "wilson": _bounds(_wilson(successes, n, confidence), confidence),
+        "clopper_pearson": _bounds(_clopper_pearson(successes, n, confidence), confidence),
+    }
 
 
 def mean_ci(
@@ -143,6 +180,47 @@ def _confidence_pair(
     if not np.all(np.isfinite(y)) or np.any((y < 0.0) | (y > 1.0)):
         raise ValueError("outcome must be finite and in [0, 1]")
     return conf, y
+
+
+def _bounds(pair: tuple[float, float], confidence: float) -> dict[str, float]:
+    low, high = pair
+    return {"low": low, "high": high, "confidence": confidence}
+
+
+def _wilson(successes: int, n: int, confidence: float) -> tuple[float, float]:
+    z = float(norm.ppf(0.5 + confidence / 2.0))
+    phat = successes / n
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    centre = (phat + z2 / (2.0 * n)) / denom
+    margin = z * math.sqrt(phat * (1.0 - phat) / n + z2 / (4.0 * n * n)) / denom
+    return (max(0.0, centre - margin), min(1.0, centre + margin))
+
+
+def _clopper_pearson(successes: int, n: int, confidence: float) -> tuple[float, float]:
+    alpha = 1.0 - confidence
+    if successes == 0:
+        low = 0.0
+    else:
+        low = float(beta.ppf(alpha / 2.0, successes, n - successes + 1))
+    if successes == n:
+        high = 1.0
+    else:
+        high = float(beta.ppf(1.0 - alpha / 2.0, successes + 1, n - successes))
+    return (low, high)
+
+
+def _check_binomial(successes: int, n: int, confidence: float) -> None:
+    if isinstance(successes, bool) or not isinstance(successes, int):
+        raise ValueError("successes must be an integer")
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise ValueError("n must be an integer")
+    if n < 0 or successes < 0 or successes > n:
+        raise ValueError("successes must be between 0 and n")
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        raise ValueError("confidence must be between 0 and 1")
+    if not math.isfinite(float(confidence)) or not 0.0 < float(confidence) < 1.0:
+        raise ValueError("confidence must be between 0 and 1")
 
 
 def _check_draws(draws: int, seed: int) -> None:

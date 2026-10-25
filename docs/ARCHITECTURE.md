@@ -111,20 +111,17 @@ The core engine models a 2D discrete cell grid in the x-z plane (origin at top-l
 
 ### 2.3 Forensics & Diagnostics Layer (`src/silicon_csi/diagnostics/`)
 
-- `infer.py`:
+- `hypotheses.py`:
   - `enumerate_hypotheses`: Exhaustively generates candidate hypotheses for the via process:
     - $H_0$: Nominal process (no fault).
     - $H_{mask\_shift}$: Lateral photolithography shifts on S03.
     - $H_{overetch}$: Excessive etch durations on S04.
     - $H_{underdeposit}$: Incomplete dielectric deposition on S01.
     - $H_{particle\_block}$: Parasitic masking particles on S04.
+- `infer.py`:
   - `diagnose`: Computes negative log-likelihood across public cross-section observations and height probes under candidate simulation. Produces ranked `DiagnosisReport` with losses and softmax relative weights.
-- `probes.py`:
-  - `ObservationService`: Controlled physical probe interface enforcing inspection budgets:
-    - `WINDOW_SCAN`: Optical horizontal scan checking opening widths.
-    - `HEIGHT_PROBE`: Stylus profilometry measuring vertical surface elevation.
-    - `MATERIAL_PROBE`: Point spectroscopy identifying material at $(x, z)$.
-  - `select_next_probe`: Active information-gain probe selector recommending high-divergence measurement coordinates.
+- `inspection.py`:
+  - `select_probe`: Ranks the next affordable probe. The executed probes are `WINDOW_SCAN`, `HEIGHT_PROBE`, and `MATERIAL_PROBE`, requested through `ObservationService` in `src/silicon_csi/cases/observation.py`.
 - `counterfactual.py`:
   - `replay_counterfactual`: Evaluates a candidate root cause by simulating two worlds:
     1. **Candidate Anomaly World:** Replaying nominal recipe with hypothesized fault to verify observation fit.
@@ -140,7 +137,7 @@ The core engine models a 2D discrete cell grid in the x-z plane (origin at top-l
     2. **B0 Random Prior:** Samples candidates from prior distribution.
     3. **B1 Image-Only:** Diagnoser with access only to noisy cross-section image (no height probes).
     4. **Full:** Complete Silicon CSI Bayesian diagnoser with active physical probing.
-  - Computes paired differences and 1000-sample bootstrap 95% confidence intervals.
+  - Computes paired differences and 1000-sample bootstrap 95% confidence intervals. Top-1 and Top-3 hit counts also carry Wilson and exact Clopper-Pearson 95% intervals. A bootstrap interval of [1.00, 1.00] does not mean the true accuracy is 100%.
   - Verifies Section 11.4 Go/No-Go acceptance gates.
 - `scorer.py`:
   - The single authorized entry point for accessing `PrivateTruth` to grade diagnosis reports upon case submission or during benchmark runs.
@@ -167,7 +164,7 @@ The core engine models a 2D discrete cell grid in the x-z plane (origin at top-l
 
 1. **Truth Firewall Invariant:**
    - Diagnostic code in `src/silicon_csi/diagnostics/` strictly never imports or references `PrivateTruth` or `data/private/`.
-   - Enforced by static AST inspection tests in `tests/unit/test_truth_firewall.py`.
+   - Enforced by static AST inspection tests in `tests/integration/test_truth_firewall.py`.
 2. **Digest Immutability Invariant:**
    - Every `Snapshot` holds an immutable array with `flags.writeable = False`.
    - Modifying a snapshot raises `ValueError: assignment destination is read-only`.

@@ -209,8 +209,10 @@ python -m silicon_csi.cli diagnose --case-id DEV-001 --active --out data/results
 Request a physical probe at specific coordinates:
 
 ```powershell
-python -m silicon_csi.cli inspect --case-id DEV-001 --probe HEIGHT_PROBE --x 48
+python -m silicon_csi.cli inspect --case-id DEV-001 --probe HEIGHT_PROBE --x 48 --overwrite
 ```
+
+`generate` writes `measurements.csv`, `report.md`, and `events.jsonl` under `data/results/<case-id>/`. With `--out` omitted, `inspect` writes those same three files. After `generate`, `inspect` needs `--overwrite`, or an empty directory passed as `--out`.
 
 ### 4.5 Counterfactual Replay (`replay`)
 Replay a candidate hypothesis to evaluate anomaly fit and repair recovery:
@@ -242,7 +244,7 @@ A: Launch Streamlit on a custom port using:
 `python -m streamlit run app.py --server.port 8502`.
 
 **Q: Can diagnostic code read private truth directly?**  
-A: No. `PrivateTruth` files are stored in `data/private/` and are strictly excluded from diagnostics. The static AST test `tests/unit/test_truth_firewall.py` continuously verifies this boundary.
+A: No. `PrivateTruth` files are stored in `data/private/` and are strictly excluded from diagnostics. The static AST test `tests/integration/test_truth_firewall.py` continuously verifies this boundary.
 
 **Q: Are these images real micrographs?**  
 A: No. All images, height scans, and measurement readings are synthetic and marked with `SIMULATED DATA / NOT A REAL MICROGRAPH`.
