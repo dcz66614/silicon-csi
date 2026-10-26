@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import os
 import shutil
 import tempfile
 from collections.abc import Iterator
@@ -54,8 +53,7 @@ FORBIDDEN_NAMES = {"PrivateTruth", "load_private_truth", "private_truth_path"}
 
 @pytest.fixture
 def dev_root() -> Iterator[Path]:
-    temp = os.environ["TEMP"]
-    with tempfile.TemporaryDirectory(dir=temp, prefix="silicon-csi-t20-") as directory:
+    with tempfile.TemporaryDirectory(prefix="silicon-csi-t20-") as directory:
         root = Path(directory)
         recipes = root / "recipes"
         recipes.mkdir()

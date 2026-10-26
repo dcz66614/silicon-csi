@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -66,8 +65,7 @@ class TestUiSmoke:
         fault = fault_for(seed, DEV_CATEGORIES[seed % len(DEV_CATEGORIES)], recipe)
         assert fault is not None
         case_id = f"DEV-{seed:03d}"
-        temp = os.environ["TEMP"]
-        with tempfile.TemporaryDirectory(dir=temp, prefix="silicon-csi-t20-") as directory:
+        with tempfile.TemporaryDirectory(prefix="silicon-csi-t20-") as directory:
             root = Path(directory)
             recipes = root / "recipes"
             recipes.mkdir()

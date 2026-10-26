@@ -2355,3 +2355,42 @@ The final audit's release gaps are closed here. Diagnosis code and `configs/froz
 4. **Positive and negative concrete results:** The three redacted JSON files are committed. TEST v2 Full Top-1 remains 100/100 with bootstrap [1.00, 1.00]. From those counts, the Wilson 95% interval is [0.9630, 1.0000] and the Clopper-Pearson 95% interval is [0.9638, 1.0000]. `make_demo` loads `docs/results/test_v2.json` and prints Full top-1 misses 0 and B1 top-1 misses 16. A synthetic redaction test drops a case row whose id embeds a seed. Playwright import is absent, so the capture script does not take a window shot.
 
 5. **Deviations from the blueprint:** The GIF and PNGs were not replaced. They are still the rendered frames from the earlier CASE-001 run. `events.jsonl` is still one summary line per local run. This ticket did not add a per-case event log and did not rerun the benchmarks. `data/results/` stays gitignored.
+
+## Tfinal2 / cross-platform temp dirs and locked CI / 2026-10-26
+
+Two tests required the Windows `TEMP` variable. They now use `tempfile.TemporaryDirectory` with no `dir=`. The GitHub test job installs with `uv sync --extra dev --locked` and runs on `ubuntu-latest` and `windows-latest`. Diagnosis code, `configs/`, and `data/results/` were not edited. TEST was not rerun.
+
+1. **Changed files and reasons:**
+   - `tests/unit/test_investigation.py`: `dev_root` no longer reads `os.environ["TEMP"]`. It uses `tempfile.TemporaryDirectory(prefix="silicon-csi-t20-")`. The unused `os` import was removed.
+   - `tests/e2e/test_ui_smoke.py`: `test_investigation_probe_submit_and_reveal` uses the same call. The unused `os` import was removed.
+   - `.github/workflows/tests.yml`: the install step is `uv sync --extra dev --locked`. `lint-and-test` sets `strategy.matrix.os` to `[ubuntu-latest, windows-latest]` and `runs-on` to `${{ matrix.os }}`.
+   - `docs/IMPLEMENTATION_LOG.md`: this entry.
+
+   A search of `tests/` and `src/` for `TEMP`/`TMP` environment reads found only those two `os.environ["TEMP"]` lines. Left as they were:
+   - `tests/unit/test_schema.py` `junction_repo` creates its directory under the repo-local `.orchestra/tmp` and calls `_winapi.CreateJunction`. It skips when `os.name != "nt"`. That is a Windows junction check, not a `TEMP` dependency.
+   - `src/silicon_csi/evaluation/benchmark.py` reads `PROCESSOR_IDENTIFIER` only as a processor-name fallback in `_runtime_environment`. It is not a path. `src/` was not changed.
+   - Backslash strings in the tests are rejected-path cases, not filesystem roots.
+
+2. **Commands:**
+
+   ```powershell
+   uv lock --check
+   uv run ruff check .
+   uv run ruff format --check .
+   uv run python -c "import os, subprocess, sys; env=os.environ.copy(); env.pop('TEMP', None); sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', 'tests/unit/test_investigation.py', 'tests/e2e/test_ui_smoke.py'], env=env))"
+   uv run pytest -q
+   ```
+
+   `uv run` used `C:\Users\Du200\Projects\silicon-csi-codex\.venv\Scripts\python.exe`. That `.venv` is a junction to `C:\Users\Du200\Projects\silicon-csi\.venv`. The parent commit before this entry was `9f06a3b` on branch `codex`.
+
+3. **Real test and quality results:**
+   - `uv lock --check` exited 0 and printed `Resolved 51 packages in 0.88ms`.
+   - `uv run ruff check .` printed `All checks passed!`.
+   - `uv run ruff format --check .` printed `88 files already formatted`.
+   - The `TEMP`-removed pytest printed `8 passed, 1 warning in 14.76s`.
+   - `uv run pytest -q` printed `710 passed, 1 warning in 212.28s (0:03:32)`.
+   - Both pytest runs warned `PytestCacheWarning`: could not create `.pytest_cache\v\cache\nodeids` because `[WinError 5] Access is denied`.
+
+4. **Positive and negative concrete results:** Both edited tests pass when `TEMP` is absent. Pytest still cannot write its cache directory. That access-denied warning is the same one recorded in the Tfinal entry. This ticket did not change cache permissions. The new GitHub matrix was not executed on GitHub; the local run is Windows only.
+
+5. **Deviations from the blueprint:** `NONE` for the requested edits. `src/` algorithms, configs, and results were not touched. TEST was not run. Ubuntu CI was not executed in this session.
