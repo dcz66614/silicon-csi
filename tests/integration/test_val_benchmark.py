@@ -85,7 +85,10 @@ def test_val_benchmark_report_on_two_cases(tmp_path: Path) -> None:
         assert case["seed"] in summary["seeds"]
     assert summary["bootstrap"] == {"B": 1000, "seed": 20261023, "unit": "case", "ci": 0.95}
     assert summary["calibration"]["temperature"] is None
-    assert re.fullmatch(r"[0-9a-f]{40}", summary["commit"])
+    if (PROJECT_ROOT / ".git").exists():
+        assert re.fullmatch(r"[0-9a-f]{40}", summary["commit"])
+    else:
+        assert summary["commit"] == "unknown"
     subset = summary["identifiable_subset"]
     if summary["n_identifiable"] >= 2:
         assert subset["note"] is None

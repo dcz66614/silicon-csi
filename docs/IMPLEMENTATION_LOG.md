@@ -2394,3 +2394,36 @@ Two tests required the Windows `TEMP` variable. They now use `tempfile.Temporary
 4. **Positive and negative concrete results:** Both edited tests pass when `TEMP` is absent. Pytest still cannot write its cache directory. That access-denied warning is the same one recorded in the Tfinal entry. This ticket did not change cache permissions. The new GitHub matrix was not executed on GitHub; the local run is Windows only.
 
 5. **Deviations from the blueprint:** `NONE` for the requested edits. `src/` algorithms, configs, and results were not touched. TEST was not run. Ubuntu CI was not executed in this session.
+
+## Tfinal3 / git commit provenance / 2026-10-26
+
+Benchmark reports record the git commit of this project checkout. `_git_commit` checks that `git rev-parse --show-toplevel` is the directory it was given, then accepts `git rev-parse --verify HEAD` only when that text is 40 lowercase hex characters. Diagnosis code, `configs/`, and `data/results/` were not edited. TEST was not rerun.
+
+1. **Changed files and reasons:**
+   - `src/silicon_csi/evaluation/benchmark.py`: `_git_commit(project_root: Path | None = None)` defaults to `PROJECT_ROOT`. It runs `git rev-parse --show-toplevel` with `cwd` set to that directory. `check_output` keeps a trailing newline, so the path is stripped before `Path(...).resolve()`. The resolved toplevel and the resolved project root are compared with `os.path.normcase`. A mismatch returns `"unknown"`. A match runs `git rev-parse --verify HEAD` and returns the stripped text only when it is 40 lowercase hex characters. Any other text returns `"unknown"`. `OSError` and `subprocess.CalledProcessError` return `"unknown"`. Both git calls pass `stderr=subprocess.DEVNULL` and `text=True`.
+   - `tests/integration/test_val_benchmark.py`: the VAL report asserts a 40-hex `commit` when `PROJECT_ROOT / ".git"` exists, and `"unknown"` when it does not.
+   - `tests/unit/test_git_commit.py`: three `tempfile.TemporaryDirectory` tests, skipped when `git` is not on `PATH`. Each temp repository sets local `user.name` and `user.email` before its commit. A one-commit repository returns that SHA. A directory that is not inside a repository returns `"unknown"`; the test skips when the temp directory is already inside a repository. A subdirectory of an outer repository, with no `.git` of its own, returns `"unknown"` and that value is not the outer SHA.
+   - `docs/IMPLEMENTATION_LOG.md`: this entry.
+
+2. **Commands:**
+
+   ```powershell
+   uv lock --check
+   uv run ruff check .
+   uv run ruff format --check .
+   uv run pytest -q
+   ```
+
+   `uv run` used `C:\Users\Du200\Projects\silicon-csi-codex\.venv\Scripts\python.exe`. That `.venv` is a junction to `C:\Users\Du200\Projects\silicon-csi\.venv`. The parent commit before this entry was `274b400` on branch `codex`.
+
+3. **Real test and quality results:**
+   - `uv lock --check` exited 0 and printed `Resolved 51 packages in 0.88ms`.
+   - `uv run ruff check .` printed `All checks passed!`.
+   - `uv run ruff format --check .` printed `89 files already formatted`.
+   - `uv run pytest -q` printed `713 passed, 1 warning in 197.13s (0:03:17)`.
+   - Pytest warned `PytestCacheWarning`: could not create `.pytest_cache\v\cache\nodeids` because `[WinError 5] Access is denied`.
+
+4. **Positive and negative concrete results:** The fresh-repository test received the SHA from `git rev-parse --verify HEAD` in that temp repo. The plain-directory test returned `"unknown"` and did not skip, so that temp directory was outside any repository. The subdirectory test returned `"unknown"`, which is not the outer repository's SHA. This checkout has `PROJECT_ROOT / ".git"`, so the VAL report test still requires a 40-hex commit. The cache-directory warning is the same access denial recorded in the Tfinal entry. This ticket did not change cache permissions.
+
+5. **Deviations from the blueprint:** `NONE` for the requested edits. The toplevel string is stripped before `Path.resolve` so the newline from git is not part of the path. Diagnosis code, configs, and results were not touched. TEST was not run.
+

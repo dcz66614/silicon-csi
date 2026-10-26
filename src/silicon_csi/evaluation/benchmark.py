@@ -646,18 +646,30 @@ def _write_report(out_dir: Path, summary: dict[str, Any], *, overwrite: bool = F
     return path
 
 
-def _git_commit() -> str:
+def _git_commit(project_root: Path | None = None) -> str:
+    root = PROJECT_ROOT if project_root is None else project_root
     try:
-        output = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"],
-            cwd=PROJECT_ROOT,
+        toplevel = subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=root,
             stderr=subprocess.DEVNULL,
             text=True,
-        )
+        ).strip()
+        recorded = os.path.normcase(str(Path(toplevel).resolve()))
+        expected = os.path.normcase(str(root.resolve()))
+        if recorded != expected:
+            return "unknown"
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=root,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
-    commit = output.strip()
-    return commit or "unknown"
+    if len(commit) == 40 and all(character in "0123456789abcdef" for character in commit):
+        return commit
+    return "unknown"
 
 
 def _runtime_environment() -> dict[str, Any]:
